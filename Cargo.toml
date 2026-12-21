@@ -1,0 +1,15 @@
+[package]
+name = "atrium_fusion"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+opt-level = "s"
+strip = "debuginfo"
