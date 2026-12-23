@@ -67,7 +67,7 @@ try {
     if ($NuGetSource) { $restore += @('--source',$NuGetSource,'-p:NuGetAudit=false') }
     Invoke-BuildStep dotnet $restore
     Invoke-BuildStep dotnet @('publish',$project,'-c','Release','--no-restore','-o',"$stage\Settings",
-        '-p:AtriumDevelopment=true','-p:DebugType=None','-p:DebugSymbols=false','-p:CopyOutputSymbolsToPublishDirectory=false')
+        '-p:AtriumDevelopment=true','-p:AtriumPortableStartup=true','-p:DebugType=None','-p:DebugSymbols=false','-p:CopyOutputSymbolsToPublishDirectory=false')
 
     Copy-Item -LiteralPath "$build\Atrium.exe",'LICENSE','README.md' -Destination $stage
     Copy-Item -LiteralPath 'locales' -Destination $stage -Recurse

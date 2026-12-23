@@ -671,6 +671,7 @@
   "Hover magnification": "悬停放大",
   "Popup duration": "停留时间",
   "Development builds do not change Windows startup.": "开发构建不修改 Windows 开机启动项。",
+  "Windows has disabled Atrium. Enable it in Task Manager under Startup apps.": "Windows 已禁用 Atrium。请在任务管理器的「启动应用」中启用 Atrium。",
   "White": "白色",
   "Warm white": "暖白",
   "Cool blue": "冷蓝",

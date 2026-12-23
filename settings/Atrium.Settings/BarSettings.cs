@@ -332,7 +332,7 @@ internal static class SettingsPersistence
         return new BarSettings();
     }
 
-    private static bool StartupDiffers(BarSettings prev, BarSettings next) =>
+    internal static bool StartupDiffers(BarSettings prev, BarSettings next) =>
         prev.StartOnLogin != next.StartOnLogin || (next.StartOnLogin && prev.StartupMode != next.StartupMode);
 
     public static bool WriteSettings(

@@ -33,9 +33,9 @@ public sealed partial class SystemPage : UserControl
         _isLoading = isLoading;
         _onChanged = onChanged;
         PopulateLanguagePicker();
-        StartupSwitch.IsEnabled = !CoreClient.Development;
-        StartupMethodPicker.IsEnabled = !CoreClient.Development;
-        if (CoreClient.Development)
+        StartupSwitch.IsEnabled = CoreClient.CanManageStartup;
+        StartupMethodPicker.IsEnabled = StartupSwitch.IsEnabled && StartupSwitch.IsOn;
+        if (!StartupSwitch.IsEnabled)
         {
             string tip = Loc.T("Development builds do not change Windows startup.");
             ToolTipService.SetToolTip(StartupSwitch, tip);
@@ -68,7 +68,7 @@ public sealed partial class SystemPage : UserControl
     {
         string mode = s.StartupMode == "task" ? "task" : "run";
         StartupMethodPicker.SelectedIndex = mode == "task" ? 1 : 0;
-        StartupMethodPicker.IsEnabled = !CoreClient.Development && s.StartOnLogin;
+        StartupMethodPicker.IsEnabled = StartupSwitch.IsEnabled && s.StartOnLogin;
     }
 
     // The picker follows locales/manifest.json: adding a language file and a
@@ -98,7 +98,7 @@ public sealed partial class SystemPage : UserControl
         Apply(s =>
         {
             s.StartOnLogin = StartupSwitch.IsOn;
-            StartupMethodPicker.IsEnabled = !CoreClient.Development && s.StartOnLogin;
+            StartupMethodPicker.IsEnabled = StartupSwitch.IsEnabled && s.StartOnLogin;
         });
     }
 

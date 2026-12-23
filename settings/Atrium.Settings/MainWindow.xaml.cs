@@ -656,8 +656,10 @@ public sealed partial class MainWindow : Window, IDisposable
         if (_session.HasPinOverflow) { ShowPinOverflow(); return false; }
         // What is saved is this snapshot: edits made while it is on its way stay unsaved.
         var sent = _session.Draft.Clone();
-        bool languageChanged = sent.Language != _session.Saved.Language;
+        var previous = _session.Saved;
+        bool languageChanged = sent.Language != previous.Language;
         var result = await _client.CommitAsync(sent.Clone(), _session.InstanceId, _session.Revision);
+        result = await CoreClient.SyncPortableStartupAsync(result, previous, sent);
         if (_updatesClosed || _session.Closed) return false;
         if (result.IsConflict && result.ServerSaved != null)
         {

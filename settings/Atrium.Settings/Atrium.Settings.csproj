@@ -21,6 +21,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AtriumDevelopment Condition="'$(AtriumDevelopment)' == ''">true</AtriumDevelopment>
     <DefineConstants Condition="'$(AtriumDevelopment)' == 'true'">$(DefineConstants);ATRIUM_DEVELOPMENT</DefineConstants>
+    <DefineConstants Condition="'$(AtriumPortableStartup)' == 'true'">$(DefineConstants);ATRIUM_PORTABLE_STARTUP</DefineConstants>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>..\..\assets\atrium.ico</ApplicationIcon>
     <Version>3.1.0</Version>

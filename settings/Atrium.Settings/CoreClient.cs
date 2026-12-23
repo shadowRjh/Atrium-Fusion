@@ -152,13 +152,32 @@ internal sealed partial class CoreClient : IDisposable
         return true;
     }
 
+    // A portable Dock uses TestProfile next to its own executable even when
+    // Settings is opened directly, without the Dock's --data-dir argument.
+    private static string? PortableProfile()
+    {
+#if ATRIUM_PORTABLE_STARTUP && ATRIUM_DEVELOPMENT
+        if (CoreExe() is { } exe)
+        {
+            string root = Path.GetDirectoryName(exe)!;
+            string profile = Path.Combine(root, "TestProfile");
+            if (Directory.Exists(profile) && !File.Exists(Path.Combine(root, "development.txt")))
+                return profile;
+        }
+#endif
+        return null;
+    }
+
+    internal static bool CanManageStartup => !Development ||
+        (PortableProfile() is { } profile && string.Equals(DataDirectory, profile, StringComparison.OrdinalIgnoreCase));
+
     public static string DataDirectory
     {
         get
         {
             string dir = Development
                 ? TryParseDataDirArgument(Environment.GetCommandLineArgs(), out string? custom, out bool specified)
-                    ? specified && custom != null ? custom : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AtriumFusionTest")
+                    ? specified && custom != null ? custom : PortableProfile() ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AtriumFusionTest")
                     : throw new ArgumentException("Invalid --data-dir argument; expected a fully qualified absolute path.", "--data-dir")
                 : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AtriumFusionTest");
             Directory.CreateDirectory(dir);
@@ -677,6 +696,22 @@ internal sealed partial class CoreClient : IDisposable
     {
         bool startupChanged = SettingsPersistence.WriteSettings(settingsPath, s, FormatPersistenceError);
         if (!startupChanged || Development || !OperatingSystem.IsWindows()) return null;
+        return ApplyWindowsStartup(s);
+    }
+
+    // The isolated native core deliberately does not touch Windows startup.
+    // Only the optimized portable settings UI handles an explicit saved change.
+    internal static async Task<CommitResult> SyncPortableStartupAsync(CommitResult result, BarSettings previous, BarSettings saved)
+    {
+        if (!result.Succeeded || !Development || !SettingsPersistence.StartupDiffers(previous, saved) ||
+            !OperatingSystem.IsWindows() || !CanManageStartup) return result;
+        string? warning = await Task.Run(() => ApplyWindowsStartup(saved));
+        return warning == null ? result : result with { Warning = warning };
+    }
+
+    private static string? ApplyWindowsStartup(BarSettings s)
+    {
+        if (!OperatingSystem.IsWindows()) return null;
         try
         {
             using var run = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
@@ -693,6 +728,9 @@ internal sealed partial class CoreClient : IDisposable
                 {
                     run.SetValue("Atrium", command);
                     RemoveLogonTask(exe, strictOwner: false);
+                    using var approval = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run");
+                    if (approval?.GetValue("Atrium") is byte[] { Length: > 0 } state && (state[0] & 1) != 0)
+                        return Loc.T("Windows has disabled Atrium. Enable it in Task Manager under Startup apps.");
                 }
             }
             else
@@ -775,6 +813,9 @@ internal sealed partial class CoreClient : IDisposable
     private static void RemoveLogonTask(string exe, bool strictOwner)
     {
         if (!OperatingSystem.IsWindows()) return;
+        // COM interop can map ERROR_FILE_NOT_FOUND to FileNotFoundException
+        // instead of COMException. Only absence of this named task is success.
+        const int taskNotFound = unchecked((int)0x80070002);
         string name = "Atrium Startup-" + System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value;
         dynamic? service = null, folder = null, task = null, definition = null, actions = null, action = null;
         try
@@ -783,7 +824,7 @@ internal sealed partial class CoreClient : IDisposable
             service.Connect();
             folder = service.GetFolder("\\");
             try { task = folder.GetTask(name); }
-            catch (COMException e) when (e.HResult == unchecked((int)0x80070002)) { return; } // no task
+            catch (Exception e) when (e.HResult == taskNotFound) { return; }
             if (strictOwner)
             {
                 definition = task.Definition;
@@ -794,7 +835,8 @@ internal sealed partial class CoreClient : IDisposable
                 if (!string.Equals(command, exe, StringComparison.OrdinalIgnoreCase))
                     throw new IOException(Loc.T("That startup entry belongs to Atrium in another location"));
             }
-            folder.DeleteTask(name, 0);
+            try { folder.DeleteTask(name, 0); }
+            catch (Exception e) when (e.HResult == taskNotFound) { } // removed after GetTask
         }
         catch (Exception e) when (e is RuntimeBinderException or COMException or ArgumentException)
         { throw new IOException(e.Message, e); }
