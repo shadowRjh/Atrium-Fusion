@@ -120,11 +120,11 @@ float ControlCenter::PageHeight(Page page) const
 {
     if (page == Page::Sound) {
         const auto& p=Devices();
-        const int n=std::max(1,int(p.Visible().size()));
+        const int n=std::max(1,(std::min)(4,int(p.Visible().size())));
         const float tiles=p.layout==2?4.f+54.f*float((n+1)/2):4.f+46.f*float(n);
-        const float quick=p.quickDpi && p.show[0]?52.f:0.f;
+        const float quick=p.QuickMouse()>=0?52.f:0.f;
         if(p.batteryOnly)return kHeader+tiles+12;
-        return kHeader+tiles+quick+44+250+kFooter+4+(p.apps?100:0)+(p.switches || fusion_level(2)?38:0);
+        return kHeader+tiles+quick+44+250+kFooter+4+(p.apps?100:0)+(p.switches || HasHeadset()?38:0);
     }
     if (page == Page::Cast)
         return kHeader + float(std::clamp(int(displays_.size()), 1, kMaxDisplays)) * kRowH + kSection + kModeH + kFooter + 6;
@@ -244,6 +244,10 @@ void ControlCenter::Close()
     audioRead_ = false;
     micLevel_ = -1;
     lastClosed_ = GetTickCount64();
+}
+
+void ControlCenter::RefreshInventory(){
+    if(page_==Page::Sound && surface_.Visible()){pressed_.clear();Place();surface_.Invalidate();}
 }
 
 void ControlCenter::SetStatus(const SystemStatus& status)

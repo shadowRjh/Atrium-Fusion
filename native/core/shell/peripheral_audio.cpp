@@ -16,11 +16,15 @@ using List=std::vector<AudioOutput>;
 const AudioOutput* Resolve(const List& endpoints,const std::wstring& id,int role){
     const AudioOutput* best=nullptr;
     int score=0;
+    Inventory live;
+    const int current=live.First(2);
+    std::wstring headset=current>=0?live.rows[current].name:L"";
+    std::transform(headset.begin(),headset.end(),headset.begin(),[](wchar_t c){return wchar_t(std::towlower(c));});
     for(auto& v:endpoints){
         if(!id.empty()){if(v.id==id)return &v; continue;}
         auto title=v.adapter+L" "+v.name;
         std::transform(title.begin(),title.end(),title.begin(),[](wchar_t c){return wchar_t(std::towlower(c));});
-        bool branded=title.find(L"misiom")!=title.npos || title.find(L"alpha pro")!=title.npos;
+        bool branded=headset.size()>=4 && title.find(headset)!=title.npos;
         bool phones=branded || v.kind==AudioOutput::Headphones || title.find(L"耳机")!=title.npos || title.find(L"headset")!=title.npos;
         bool virt=title.find(L"virtual")!=title.npos;
         int rating=role==1?(branded?10:phones?5:0):role==2?(branded?10:v.isDefault?4:1):
@@ -66,7 +70,7 @@ bool Route(unsigned pid,const std::wstring& id){
 }
 }
 bool BoundAudio(int action,const DevicePrefs& d){
-    const bool scope=d.headsetScope && (fusion_level(2) || action==4);
+    const bool scope=d.headsetScope && (HasHeadset() || action==4);
     const auto list=ListAudioOutputs(action==3);
     auto resolve=[&](int role){
         auto& id=d.audio[role+3];

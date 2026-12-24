@@ -344,6 +344,7 @@ bool HandleHostTimer(HWND h, WPARAM w)
 {
     if (w == kReadyTimer)
         return TrySignalReadyEvent(h), true;
+    if(w==0x6251){KillTimer(h,w);fusion_changed();return true;}
     if (w == kStatusTimer) {
         const auto front = GetForegroundWindow();
         const auto monitor = front ? MonitorFromWindow(front, MONITOR_DEFAULTTONULL) : nullptr;
@@ -351,6 +352,11 @@ bool HandleHostTimer(HWND h, WPARAM w)
         const bool paused = g_app.gaming || (monitor && FullScreenInFront(monitor) && !BarPopupOpen());
         fusion_pause(paused ? 1 : 0);
         if (!g_app.gaming) {
+            static unsigned long long lastSample=0;
+            auto sample=fusion_completed();
+            bool changed=SyncInventory(h);
+            if((changed || sample!=lastSample) && g_app.control)g_app.control->RefreshInventory();
+            lastSample=sample;
             ForBars([](Bar& bar) { bar.RefreshDevices(); });
             DeviceTick(h, paused, [](int id, const std::wstring& title, const std::wstring& body) {
                 if (!g_app.notes) return;
@@ -525,14 +531,8 @@ bool HandleSystemAndLifecycleMessage(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT
         result = TRUE;
         return true;
     case WM_DEVICECHANGE:
-        if (w == DBT_DEVNODES_CHANGED) {
-            static ULONGLONG lastQuery = 0;
-            const auto time = GetTickCount64();
-            if (!lastQuery || time - lastQuery > 5000) {
-                lastQuery = time;
-                fusion_refresh();
-            }
-        }
+        if(w==DBT_DEVNODES_CHANGED || w==DBT_DEVICEARRIVAL || w==DBT_DEVICEREMOVECOMPLETE)
+            SetTimer(h,0x6251,650,nullptr);
         if (HandleDeviceBroadcast(w, l)) {
             result = TRUE;
             return true;

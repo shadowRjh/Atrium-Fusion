@@ -29,9 +29,18 @@ public sealed partial class MainWindow
             return _options;
         }
     }
+    private string ScopedOption(string key)
+    {
+        foreach(var field in new[]{"name","visible","threshold","mute","group"})
+            if(key.StartsWith(field,StringComparison.Ordinal) && int.TryParse(key.AsSpan(field.Length),out int index))
+                return field+"_"+DeviceId(index);
+        if(key=="dpiCount" || key.StartsWith("dpi",StringComparison.Ordinal) && int.TryParse(key.AsSpan(3),out _))
+            return key+"_"+DeviceId(DpiIndex);
+        return key;
+    }
     private T Opt<T>(string key, T fallback) =>
-        DeviceOptions[key] is JsonValue v && v.TryGetValue<T>(out var value) ? value : fallback;
-    private string Alias(int i) => Opt("name"+i, "").Trim() is {Length: >0} alias ? alias : PeripheralArchive.Names[i];
+        DeviceOptions[ScopedOption(key)] is JsonValue v && v.TryGetValue<T>(out var value) ? value : fallback;
+    private string Alias(int i) => Opt("name"+i, "").Trim() is {Length: >0} alias ? alias : Live[i].Name;
     private int LowLimit => Opt("warn", CurrentSettings.PeripheralThreshold > 0 ? (int)CurrentSettings.PeripheralThreshold : 20);
     private int Limit(int i) => Opt("threshold"+i,0) is >0 and <=50 ? Opt("threshold"+i,0) : LowLimit;
     private bool EnabledLow => Opt("low", CurrentSettings.PeripheralThreshold > 0);
@@ -40,7 +49,7 @@ public sealed partial class MainWindow
     {
         if (_loading || _updatesClosed) return;
         var options = DeviceOptions;
-        foreach (var (key, node) in changes) options[key] = node;
+        foreach (var (key, node) in changes) options[ScopedOption(key)] = node;
         if (Opt("critical",5) >= LowLimit) options["critical"] = LowLimit > 10 ? 10 : 5;
         var updated = options.ToJsonString();
         if (updated == CurrentSettings.PeripheralOptions) return;
@@ -256,19 +265,21 @@ public sealed partial class MainWindow
     }
     private void LoadDeviceOrder()
     {
-        var order=Opt("order",string.Concat(_savedDeviceOrder));
-        if(order.Length==4 && order.Order().SequenceEqual("0123")) _order=order.Select(c=>c-'0').ToArray();
+        var order=Opt("orderIds","").Split(',');
+        _order=Enumerable.Range(0,Live.Length).OrderBy(i=>{
+            int rank=Array.IndexOf(order,DeviceId(i));
+            return rank<0?int.MaxValue:rank;
+        }).ToArray();
         _urgent=Opt("urgent",_savedDeviceUrgent);
         if(_sortTrack!=null) ((RadioButton)_sortTrack.Children[_urgent?2:1]).IsChecked=true;
     }
-    private int[] _savedDeviceOrder=[0,1,2,3];
     private bool _savedDeviceUrgent;
     private SegmentTrack? _sortTrack;
-    private void Reorder() => ChangeDevice(("order",string.Concat(_order)),("urgent",_urgent));
+    private void Reorder() => ChangeDevice(("orderIds",string.Join(",",_order.Select(DeviceId).Concat(Opt("orderIds","").Split(',').Where(s=>s.Length==16)).Distinct().Take(100))),("urgent",_urgent));
     private void PinDevice(int i,bool enable)
     {
-        if(enable)ChangeDevice(("pin",i),("tray",true),("group"+i,0));
-        else ChangeDevice(("pin",-1));
+        if(enable)ChangeDevice(("pinId",DeviceId(i)),("tray",true),("group"+i,0));
+        else ChangeDevice(("pinId",""));
     }
     private void MuteDevice(int i,long duration) =>
         ChangeDevice(("mute"+i,duration>0?DateTimeOffset.UtcNow.ToUnixTimeSeconds()+duration:duration));
@@ -277,7 +288,7 @@ public sealed partial class MainWindow
         try
         {
             string label=Code(i)==0 ? "暂无读数" : PeripheralSample.Percent(Code(i))+"%";
-            string summary=$"{PeripheralArchive.Names[i]} · {PeripheralArchive.Kinds[i]} · {DeviceConnection(i)} · {label}";
+            string summary=$"{Live[i].Name} · {PeripheralArchive.Kinds[Live[i].Kind]} · {DeviceConnection(i)} · {label}";
             if(feedback) summary+=$"\nAtrium Fusion Plus 3.1 · 近 7 天样本 {_archive.Lines[i].Count}\n实测电量和充电状态（请补充）\n复现步骤（请补充）";
             var data=new DataPackage();
             data.SetText(summary);
@@ -299,7 +310,7 @@ public sealed partial class MainWindow
         Add("静音 1 小时",()=>MuteDevice(i,3600));
         Add("永久静音",()=>MuteDevice(i,-1));
         Add("恢复提醒",()=>MuteDevice(i,0));
-        bool pinned=Opt("pin",-1)==i;
+        bool pinned=PinIndex==i;
         Add(pinned?"取消固定":"固定到主托盘",()=>PinDevice(i,!pinned));
         Add("复制摘要",()=>CopyDevice(i,false));
         return menu;
@@ -310,8 +321,9 @@ public sealed partial class MainWindow
         _editingDevice=i;
         _deviceAdjust.Children.Clear();
         if(i<0)return;
-        string name=PeripheralArchive.Names[i];
-        var alias=DeviceField(Opt("name"+i,""),name,32,v=>ChangeDevice(("name"+i,v)));
+        string name=Live[i].Name;
+        var aliasKey=ScopedOption("name"+i);
+        var alias=DeviceField(Opt(aliasKey,""),name,32,v=>ChangeDevice((aliasKey,v)));
         var top=DeviceButton("置顶",()=>{
             _order=[i,.._order.Where(k=>k!=i)];
             Reorder();
@@ -320,7 +332,7 @@ public sealed partial class MainWindow
         var up=DeviceButton("上移",()=>MovePeripheral(-1));
         var down=DeviceButton("下移",()=>MovePeripheral(1));
         top.IsEnabled=up.IsEnabled=!_urgent && rank>0;
-        down.IsEnabled=!_urgent && rank<3;
+        down.IsEnabled=!_urgent && rank<_order.Length-1;
         long mute=Opt("mute"+i,0L);
         bool muted=mute<0 || mute>DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var silence=DeviceActions(DeviceButton("静音 1 小时",()=>MuteDevice(i,3600)),DeviceButton("永久静音",()=>MuteDevice(i,-1)));
@@ -328,15 +340,15 @@ public sealed partial class MainWindow
         var levels=new[]{0,10,15,20,30,40};
         var threshold=DeviceSegments(["跟随全局","10%","15%","20%","30%","40%"],Array.IndexOf(levels,Opt("threshold"+i,0)),k=>ChangeDevice(("threshold"+i,levels[k])));
         _dpiBox=null;
-        if(i==0)_deviceAdjust.Children.Add(HubCard(MouseDpiSettings()));
+        if(CanSetDpi(i))_deviceAdjust.Children.Add(HubCard(MouseDpiSettings()));
         _deviceAdjust.Children.Add(SettingsGroup(
             DeviceSetting("显示名称",alias,"留空恢复为 "+name+"，回车或移开焦点确认。"),
             FlagRow("在主面板显示","visible"+i,"隐藏后仍会读取电量并保留提醒。",true),
-            DeviceSetting("主面板排序",DeviceActions(top,up,down),_urgent?"切回手动顺序后可调整位置。":$"第 {rank+1} / 4 位"),
-            DeviceSetting("固定为主托盘图标",DeviceToggle(Opt("pin",-1)==i,v=>PinDevice(i,v)),"固定时同时启用托盘。"),
+            DeviceSetting("主面板排序",DeviceActions(top,up,down),_urgent?"切回手动顺序后可调整位置。":$"第 {rank+1} / {_order.Length} 位"),
+            DeviceSetting("固定为主托盘图标",DeviceToggle(PinIndex==i,v=>PinDevice(i,v)),"固定时同时启用托盘。"),
             DeviceSetting("低电量提醒阈值",threshold,EnabledLow?$"全局 {LowLimit}%":"全局通知已关闭"),
             DeviceSetting("单设备静音",silence,!muted?"接收已启用的提醒":mute<0?"已永久静音":$"静音至 {DateTimeOffset.FromUnixTimeSeconds(mute).LocalDateTime:MM/dd HH:mm}"),
             DeviceSetting("适配验证",DeviceActions(DeviceButton("复制摘要",()=>CopyDevice(i,false)),DeviceButton("生成反馈",()=>CopyDevice(i,true))),
-                _archive.Lines[i].Count>0 || Code(i)>0 ? "已取得读数，准确度待实机核对。":"待实机读取验证。")));
+                Live[i].Provider+" · "+(Code(i)>0 ? "已取得读数，准确度待实机核对。":"设备已枚举，暂无可靠电量。"))));
     }
 }

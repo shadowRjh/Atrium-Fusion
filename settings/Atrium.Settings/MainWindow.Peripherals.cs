@@ -22,7 +22,7 @@ public sealed partial class MainWindow
     private PeripheralArchive _archive = new();
     private bool _deviceBusy, _archiveLoaded, _listView, _urgent, _week;
     private int _chosen;
-    private int[] _order = [0, 1, 2, 3];
+    private int[] _order = [];
     private string _deviceFilter = "";
     private TextBox? _deviceSearch;
     private long _refreshDeadline;
@@ -129,7 +129,7 @@ public sealed partial class MainWindow
 
     private void SelectPeripheral(int slot)
     {
-        if (slot is < 0 or > 3) return;
+        if (slot is < 0 or >= 16) return;
         if (_section!=0) {
             if(_page!=PeripheralPage) SelectPage(PeripheralPage);
             GoDeviceTab(0);
@@ -146,7 +146,6 @@ public sealed partial class MainWindow
         if (_peripheralTimer == null)
         {
             DeviceViewOptions(false);
-            _savedDeviceOrder = [.._order];
             _savedDeviceUrgent = _urgent;
             LoadDeviceOrder();
             _sampleText = DeviceText("正在读取设备…", 14, false, true);
@@ -188,13 +187,12 @@ public sealed partial class MainWindow
             string file = FilePath.Combine(CoreClient.DataDirectory, "peripheral-view.txt");
             if (save)
             {
-                File.WriteAllText(file, string.Concat(_savedDeviceOrder) + (_listView ? "1" : "0") + (_savedDeviceUrgent ? "1" : "0") + (_week ? "1" : "0"));
+                File.WriteAllText(file, "view" + (_listView ? "1" : "0") + (_savedDeviceUrgent ? "1" : "0") + (_week ? "1" : "0"));
             }
             else if (File.Exists(file) && new FileInfo(file).Length <= 16)
             {
                 string s = File.ReadAllText(file);
-                if (s.Length != 7 || !s[..4].Order().SequenceEqual("0123")) return;
-                _order = s[..4].Select(ch => ch-'0').ToArray();
+                if (s.Length != 7) return;
                 _listView = s[4] == '1';
                 _urgent = s[5] == '1';
                 _week = s[6] == '1';
@@ -209,11 +207,17 @@ public sealed partial class MainWindow
         DrawPeripherals();
     }
 
-    private int Code(int i) => _battery?.Levels[i] ?? 0;
+    private PeripheralInfo[] Live => _battery?.Devices ?? [];
+    private int Code(int i) => _battery!=null && i>=0 && i<_battery.Levels.Length ? _battery.Levels[i] : 0;
+    private int QuickMouse => Array.FindIndex(Live,d=>d.Writable);
+    private int DpiIndex => _section==0 && _chosen>=0 && _chosen<Live.Length ? _chosen : QuickMouse;
+    private bool CanSetDpi(int i) => i>=0 && i<Live.Length && Live[i].Writable;
+    private string DeviceId(int i) => i>=0 && i<Live.Length ? Live[i].Id : "";
+    private int PinIndex => Array.FindIndex(Live,d=>d.Id==Opt("pinId",""));
     private void MovePeripheral(int direction)
     {
         int a = Array.IndexOf(_order, _chosen), b = a + direction;
-        if (_urgent || b < 0 || b >= _order.Length) return;
+        if (_urgent || a < 0 || b < 0 || b >= _order.Length) return;
         (_order[a], _order[b]) = (_order[b], _order[a]);
         Reorder();
         DrawPeripherals();
@@ -227,7 +231,7 @@ public sealed partial class MainWindow
         {
             if (refresh)
             {
-                _refreshDeadline = Environment.TickCount64 + 12000;
+                _refreshDeadline = Environment.TickCount64 + 26000;
                 _refreshDevices.IsEnabled = false;
             }
             var sample = _client.Connected ? await _client.ReadPeripheralsAsync(refresh) : null;
@@ -239,33 +243,42 @@ public sealed partial class MainWindow
             _refreshDevices.IsEnabled = sample != null && !sample.Paused && !waiting;
             _refreshDevices.Content = waiting ? "读取中…" : "刷新电量";
             string time = sample is { Stamp: > 0 } ? DateTimeOffset.FromUnixTimeMilliseconds(sample.Stamp).LocalDateTime.ToString("HH:mm:ss") : "";
-            _sampleText.Text = sample == null ? "未连接融合版 Dock · 仅显示历史记录" :
+            _sampleText.Text = sample == null ? "未连接融合版 Dock" :
                 sample.Paused && Opt("gameMode",1)==2 ? "电竞模式 · 在「运行模式」恢复读取" :
                 sample.Paused ? "全屏暂停中 · 退出全屏后恢复读取" :
                 timedOut ? "刷新超时 · 请检查设备后重试" :
                 waiting || sample.Stamp == 0 ? "正在读取外设电量…" :
-                $"{sample.Levels.Count(v => v != 0)} 台有读数   ·   {time} 更新";
-            if (old?.KeyErrors!=sample?.KeyErrors && sample!=null) {
-                _battery=sample;
-                if(_section==5) KeyStatus();
-            }
-            bool dpiChanged=old?.MouseDpi!=sample?.MouseDpi;
+                $"识别 {sample.Devices.Length} 台 · {sample.Levels.Count(v => v != 0)} 台有读数   ·   {time} 更新" +
+                ((sample.Flags & 8)!=0 ? "   ·   扩展读取器不可用，请检查 Readers 目录或重试" : "");
+            var incoming=sample?.Devices ?? [];
+            bool identityChanged=!Live.Select(d=>(d.Id,d.Name,d.Writable)).SequenceEqual(incoming.Select(d=>(d.Id,d.Name,d.Writable)));
+            bool dpiChanged=identityChanged || !Live.Select(d=>d.Dpi).SequenceEqual(incoming.Select(d=>d.Dpi));
             if(dpiChanged && !_dpiPending)_dpiStatus="";
             bool changed = dpiChanged || !_archiveLoaded || old?.Stamp != sample?.Stamp || (sample != null && old != null && !sample.Levels.SequenceEqual(old.Levels));
-            if (!changed) { _battery=sample; return; }
-            string profile = CoreClient.DataDirectory;
-            string legacy = FilePath.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyFinderDeviceBattery");
-            var archive = await Task.Run(() => PeripheralArchive.Load(profile, legacy, DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
-            if (_updatesClosed || _page != PeripheralPage) return;
-            _battery = sample;
-            if(dpiChanged)ShowDpi();
+            if (!changed) {
+                _battery=sample;
+                if(old?.KeyErrors!=sample?.KeyErrors && _section==5)KeyStatus();
+                return;
+            }
+            string profile=CoreClient.DataDirectory;
+            var archive=await Task.Run(()=>PeripheralArchive.Load(profile,incoming,DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
+            if(_updatesClosed || _page!=PeripheralPage)return;
+            var selected=DeviceId(_chosen);
+            _battery=sample;
+            if(identityChanged){
+                if(selected.Length!=0)_chosen=Math.Max(0,Array.FindIndex(incoming,d=>d.Id==selected));
+                _editingDevice=-1;
+                _dpiBox=null;
+                LoadDeviceOrder();
+            }
+            else if(dpiChanged)ShowDpi();
             _archive = archive;
             _archiveLoaded = true;
             _archiveText.Text = !Opt("retain",true) ? "已暂停写入新记录。现有历史仍可查看。" : sample?.HistoryFailed == true ? "无法写入电量记录，请检查配置目录。" :
                 archive.Incomplete ? "部分历史记录无法读取，已跳过。" :
-                archive.Imported ? "近 7 天趋势包含本机 MyFinder 的历史读数。续航按有效放电时段估算。" :
                 "电量记录保存在本机，保留最近 7 天。续航按有效放电时段估算。";
-            if(_section==0) DrawPeripherals();
+            if(identityChanged && _section is 1 or 2 or 5)RenderSection();
+            else if(_section==0) DrawPeripherals();
             else if(_section is 1 or 2) UpdateVisualPreview();
         }
         finally { _deviceBusy = false; }

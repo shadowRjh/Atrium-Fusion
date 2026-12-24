@@ -103,19 +103,18 @@ public sealed partial class MainWindow
         var cards=PanelDevices().Select(i=>{
             var level=PeripheralSample.Percent(Code(i));
             var swatch=level<0?BatteryInk(-1):level<=Limit(i)?InkRgb(dark?0xff996bu:0xc74b21u):ink;
-            var icon=new FontIcon {Glyph=PeripheralArchive.Glyphs[i],FontSize=layout==1?15:13,Foreground=swatch};
+            var icon=new FontIcon {Glyph=PeripheralArchive.Glyphs[Live[i].Kind],FontSize=layout==1?15:13,Foreground=swatch};
             var mark=new Grid{Width=32,Height=32,VerticalAlignment=VerticalAlignment.Center};
             if(layout!=1)mark.Children.Add(BatteryRing(Code(i),32,swatch,false));
             mark.Children.Add(icon);
-            string[] shortNames=["G502 X","NUT75","Alpha Pro","BIGBIG WON"];
-            var label=DeviceText(Opt("name"+i,"").Trim() is {Length:>0} alias?alias:shortNames[i],Opt("large",false)?14:12,true);
+            var label=DeviceText(Alias(i),Opt("large",false)?14:12,true);
             label.Foreground=title.Foreground;
             var text=DeviceText(level<0?"暂无读数":level+"%"+((Code(i)&128)!=0?" 充电中":""),12,true);
             text.Foreground=swatch;
             var content=new StackPanel{Spacing=2,VerticalAlignment=VerticalAlignment.Center};
             if(layout==2){content.Children.Add(label);content.Children.Add(text);}
             else content.Children.Add(DeviceLine(label,text));
-            if(i==0 && layout!=2 && !Opt("quickDpi",true) && _battery is {MouseDpi:>0}){var dpi=DeviceText(_battery.MouseDpi+" DPI",11);dpi.Foreground=swatch;content.Children.Add(dpi);}
+            if(layout!=2 && !Opt("quickDpi",true) && Live[i].Dpi>0){var dpi=DeviceText(Live[i].Dpi+" DPI",11);dpi.Foreground=swatch;content.Children.Add(dpi);}
             if(layout==1 && level>=0) {
                 var track=new Grid {Height=4};
                 var rail=new Line {Y1=2,Y2=2,Stroke=swatch,StrokeThickness=3,Opacity=.14};
@@ -141,9 +140,9 @@ public sealed partial class MainWindow
             return new Border{Padding=new Thickness(6),CornerRadius=new CornerRadius(12),Background=InkRgb(dark?0x33353bu:0xffffffu),Child=line};
         }).ToArray();
         if(cards.Length!=0) stack.Children.Add(HubColumns(layout==2?2:1,cards));
-        else stack.Children.Add(DeviceNote("所有设备已隐藏"));
+        else stack.Children.Add(DeviceNote(Live.Length==0?"暂无外设":"所有设备已隐藏"));
         if(!Opt("batteryOnly",false)){
-            if(Opt("quickDpi",true) && Opt("visible0",true)){
+            if(Opt("quickDpi",true) && QuickMouse>=0 && Opt("visible"+QuickMouse,true)){
                 var stages=DpiValues();
                 stack.Children.Add(HubColumns(stages.Length,stages.Select(v=>{
                     var t=DeviceText(v.ToString(),12,true);
@@ -173,17 +172,18 @@ public sealed partial class MainWindow
         var area=DeviceActions();
         area.HorizontalAlignment=HorizontalAlignment.Right;
         var candidates=_order.Where(i=>Opt("group"+i,0)==0 && Code(i)>0).OrderBy(i=>PeripheralSample.Percent(Code(i))).ToArray();
-        int pin=Opt("pin",-1);
-        int first=Opt("rule",1) switch{3=>0,4=>2,5=>1,_=>-1};
-        int i=pin>=0 && pin<4?pin:candidates.Contains(first)?first:candidates.FirstOrDefault();
-        if(Opt("tray",false)){
+        int pin=PinIndex;
+        int wanted=Opt("rule",1) switch{3=>0,4=>2,5=>1,_=>-1};
+        int first=Array.FindIndex(Live,d=>d.Kind==wanted);
+        int i=pin>=0?pin:candidates.Contains(first)?first:candidates.FirstOrDefault();
+        if(Opt("tray",false) && Live.Length!=0){
             int style=Opt("trayStyle",0);
             string value=Code(i)>0?PeripheralSample.Percent(Code(i)).ToString():"—";
             var n=DeviceText(value,12,true);
             n.Foreground=style<2?InkRgb(0xffffff):ink;
             n.HorizontalAlignment=HorizontalAlignment.Center;
             var badge=DeviceActions();
-            if(style>=3) badge.Children.Add(new FontIcon{Glyph=PeripheralArchive.Glyphs[i],FontSize=15,Foreground=ink});
+            if(style>=3) badge.Children.Add(new FontIcon{Glyph=PeripheralArchive.Glyphs[Live[i].Kind],FontSize=15,Foreground=ink});
             if(style<4) badge.Children.Add(n);
             badge.HorizontalAlignment=HorizontalAlignment.Center;
             area.Children.Add(new Border {Child=badge,Height=24,MinWidth=24,Background=style<2?ink:null,CornerRadius=new CornerRadius(style==0?12:6)});
@@ -203,7 +203,7 @@ public sealed partial class MainWindow
         if(Opt("widget",false))stage.Children.Add(new Border{Background=InkRgb(0x212b3e),HorizontalAlignment=HorizontalAlignment.Left,VerticalAlignment=VerticalAlignment.Top,CornerRadius=new CornerRadius(12),Padding=new Thickness(12),Child=SkinMark(Opt("skin",0))});
         if(Opt("task",false)){
             int edge=Opt("edge",0);
-            var level=DeviceText(string.Join("    ",PanelDevices().Select(k=>PeripheralArchive.Kinds[k]+(Code(k)>0?PeripheralSample.Percent(Code(k))+"%":" —"))),12,true);
+            var level=DeviceText(string.Join("    ",PanelDevices().Select(k=>PeripheralArchive.Kinds[Live[k].Kind]+(Code(k)>0?PeripheralSample.Percent(Code(k))+"%":" —"))),12,true);
             level.Foreground=InkRgb(0xffffff);
             stage.Children.Add(new Border{Child=level,HorizontalAlignment=edge==2?HorizontalAlignment.Left:edge==3?HorizontalAlignment.Right:HorizontalAlignment.Center,
                 VerticalAlignment=edge==0?VerticalAlignment.Bottom:edge==1?VerticalAlignment.Top:VerticalAlignment.Center,Background=InkRgb(0x223047),CornerRadius=new CornerRadius(10),Padding=new Thickness(12,6,12,6)});
@@ -218,12 +218,12 @@ public sealed partial class MainWindow
         pane.Add(_visualStage);
         pane.Add(DeviceSetting("预览背景",DeviceSegments(["深色","浅色","彩色主题栏","透明花纹"],_visualBackdrop,i=>{_visualBackdrop=i;UpdateVisualPreview();})));
         UpdateVisualPreview();
-        int pin=Opt("pin",-1);
+        int pin=PinIndex;
         pane.Add(SettingsGroup(
             DeviceSetting("任务栏电量位置",Choices("edge",["底部","顶部","左侧","右侧"]),"显示在主屏幕工作区边缘。"),
             DeviceSetting("托盘图标样式",Choices("trayStyle",["圆形数字","圆角白字","纯数字","设备+数字","设备图标"])),
-            DeviceSetting("主托盘显示规则",DeviceSegments(["当前使用","最低电量","自动","鼠标优先","耳机优先","键盘优先"],pin>=0?-1:Opt("rule",1),i=>ChangeDevice(("pin",-1),("rule",i))),
-                pin is >=0 and <4?"已固定 "+Alias(pin)+"，选择规则可解除。":"自动模式优先显示低电量设备。"),
+            DeviceSetting("主托盘显示规则",DeviceSegments(["当前使用","最低电量","自动","鼠标优先","耳机优先","键盘优先"],pin>=0?-1:Opt("rule",1),i=>ChangeDevice(("pinId",""),("rule",i))),
+                pin>=0?"已固定 "+Alias(pin)+"，选择规则可解除。":"自动模式优先显示低电量设备。"),
             DeviceSetting("常驻桌面卡片",DeviceButton("选择皮肤",()=>GoDeviceTab(3)))));
         int count=Math.Clamp(Opt("groupCount",1),1,4);
         var add=DeviceButton("添加托盘图标",()=>ChangeDevice(("groupCount",count+1),("tray",true)));
@@ -249,7 +249,7 @@ public sealed partial class MainWindow
     {
         var changes=new List<(string, System.Text.Json.Nodes.JsonNode?)>{("groupCount",count-1)};
         for(int i=index;i<count;i++)changes.Add(("groupName"+i,i+1<count?Opt("groupName"+(i+1),""):""));
-        for(int i=0;i<4;i++){
+        foreach(int i in _order){
             int group=Opt("group"+i,0);
             if(group>=index)changes.Add(("group"+i,group==index?0:group-1));
         }

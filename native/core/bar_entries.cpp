@@ -96,12 +96,15 @@ void Bar::SetMusic(std::shared_ptr<const MusicFeed> feed, bool shown, std::wstri
 
 void Bar::RefreshDevices()
 {
-    unsigned next = 0;
-    for (unsigned i = 0; i < 4; ++i)
-        next |= fusion_level(i) << (8 * i);
-    if (deviceStamp_ == next)
-        return;
-    const bool layout = (next >> 24 != 0) != (deviceStamp_ >> 24 != 0);
+    Inventory devices;
+    unsigned next=0, shape=unsigned(devices.count);
+    for(int i=0;i<devices.count && i<4;++i){
+        next|=devices.rows[i].code<<(8*i);
+        shape=shape*31+devices.rows[i].kind+unsigned(devices.rows[i].id);
+    }
+    bool layout=shape!=deviceShape_;
+    if(!layout && deviceStamp_==next)return;
+    deviceShape_=shape;
     deviceStamp_ = next;
     if (layout) Relayout();
     else Publish();

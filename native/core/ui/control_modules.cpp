@@ -3,7 +3,7 @@
 // Manager's goes to the core; the system's (shell/quick_toggles) are read when the centre opens and
 // flipped on the slow worker, shown flipped at once.
 #include "ui/control_center.h"
-#include "fusion.h"
+#include "peripheral.h"
 
 #include "localization.h"
 #include "log.h"
@@ -315,18 +315,20 @@ bool ControlCenter::ActivateSubpage(const std::wstring& id)
     }
     if (id.starts_with(L"peripheral:") && onPeripheral) {
         Close();
-        onPeripheral(unsigned(id.back() - L'0'));
+        onPeripheral(unsigned(wcstoul(id.c_str()+11,nullptr,10)));
         return true;
     }
     if(id.starts_with(L"dpi:")){
-        if(dpiBusy_)return true;
-        unsigned target=unsigned(wcstoul(id.c_str()+4,nullptr,10)),expected=fusion_dpi();
+        const auto& prefs=Devices();
+        if(dpiBusy_ || prefs.QuickMouse()<0)return true;
+        auto identity=prefs.inventory.rows[prefs.QuickMouse()].id;
+        unsigned target=unsigned(wcstoul(id.c_str()+4,nullptr,10)),expected=prefs.inventory.rows[prefs.QuickMouse()].dpi;
         if(target && !expected){dpiError_=1;surface_.Invalidate();return true;}
         dpiBusy_=true;
         surface_.Invalidate();
-        fastWorker_.Post(L"sensor-dpi",[this,target,expected]{
-            unsigned result=fusion_control_dpi(target,expected);
-            if((result>>16)==0 && !fusion_level(0))fusion_refresh();
+        fastWorker_.Post(L"sensor-dpi",[this,target,expected,identity]{
+            unsigned result=fusion_control_dpi(identity,target,expected);
+
             PostResult(WM_CC_DPI,[] {},WPARAM(result>>16));
         });
         return true;

@@ -32,15 +32,54 @@ pub fn keyboard(frame: &[u8]) -> Option<Reading> {
     }
     level(frame[26], None)
 }
-pub fn gamepad(frame: &[u8]) -> Option<Reading> {
-    if frame.len() != 65 || !frame.starts_with(&[0, 0xa5]) || frame[3] != 4 {
+// BH02 and several BIGBIG WON models share this USB interface. Only the
+// status, model and link queries are allowed (padtune docs/PROTOCOL.md).
+pub const PAD_USB: (u16, u16) = (0x413d, 0x2104);
+pub const PAD_IDLE: (u16, u16) = (0x413d, 0x2106);
+pub const PAD_MODEL: [u8; 5] = [0, 0xa5, 4, 0xe2, 0x8b];
+pub const PAD_LINK: [u8; 5] = [0, 0xa5, 4, 0xfa, 0xa3];
+
+fn pad_payload(frame: &[u8], cmd: u8) -> Option<&[u8]> {
+    if frame.len() != 65 || !frame.starts_with(&[0, 0xa5]) || frame[3] != cmd {
         return None;
     }
     let n = frame[2] as usize;
-    if !matches!(n, 5 | 6) || frame[1..n].iter().copied().fold(0u8, u8::wrapping_add) != frame[n] {
+    if !(5..=64).contains(&n) || frame[1..n].iter().copied().fold(0u8, u8::wrapping_add) != frame[n]
+    {
         return None;
     }
-    level(frame[4], (n == 6).then_some(frame[5] == 1))
+    Some(&frame[4..n])
+}
+pub fn gamepad(frame: &[u8]) -> Option<Reading> {
+    match *pad_payload(frame, 4)? {
+        [p] => level(p, None),
+        [p, state @ 0..=2] => level(p, Some(state == 1)),
+        _ => None,
+    }
+}
+pub fn pad_cable(frame: &[u8]) -> Option<bool> {
+    match pad_payload(frame, 0xfa)? {
+        [0] => Some(false),
+        [1] => Some(true),
+        _ => None,
+    }
+}
+pub fn pad_model(frame: &[u8]) -> Option<&str> {
+    let payload = pad_payload(frame, 0xe2)?;
+    // Some firmware sends a three-byte version prefix. A trailing underscore
+    // is padding. The checksum byte is never part of the marker.
+    let text = match payload {
+        [_, _, 0 | 1, rest @ ..] => rest,
+        _ => payload,
+    };
+    let text = text.strip_suffix(&[0]).unwrap_or(text);
+    let id = std::str::from_utf8(text).ok()?.trim_end_matches('_');
+    (!id.is_empty()
+        && id.len() <= 32
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.')))
+    .then_some(id)
 }
 pub fn headset(frame: &[u8]) -> Option<Reading> {
     match frame {
@@ -107,6 +146,36 @@ mod tests {
         assert_eq!(gamepad(&f), None);
         f[..6].copy_from_slice(&[0, 0xa5, 5, 4, 0, 0xae]);
         assert_eq!(gamepad(&f), level(0, None));
+    }
+    #[test]
+    fn bh02_model_link_and_power_are_independent() {
+        // BH02 dongle sample, ferloom/Wireless-Device-Battery-Monitor,
+        // src/drivers/bigbigwon.rs. The final ASCII 'F' is the checksum.
+        let mut f = [0u8; 65];
+        f[..17].copy_from_slice(&[
+            0, 0xa5, 0x10, 0xe2, 0x18, 9, 1, 90, 74, 45, 66, 76, 65, 67, 75, 95, 70,
+        ]);
+        assert_eq!(pad_model(&f), Some("ZJ-BLACK"));
+        assert_eq!(gamepad(&f), None);
+        assert_eq!(pad_cable(&f), None);
+        f[16] ^= 1;
+        assert_eq!(pad_model(&f), None);
+        f[..7].copy_from_slice(&[0, 0xa5, 6, 4, 79, 0, 0xfe]);
+        assert_eq!(gamepad(&f), level(79, Some(false)));
+        f[5] = 3;
+        f[6] = 1;
+        assert_eq!(gamepad(&f), None);
+        for (flag, expected) in [(0, Some(false)), (1, Some(true)), (2, None)] {
+            f[..6].copy_from_slice(&[0, 0xa5, 5, 0xfa, flag, 0xa4 + flag]);
+            assert_eq!(pad_cable(&f), expected);
+        }
+        for n in [0, 3, 4, 65, 255] {
+            f[2] = n;
+            assert_eq!(pad_cable(&f), None);
+            f[3] = 0xe2;
+            assert_eq!(pad_model(&f), None);
+            f[3] = 0xfa;
+        }
     }
     #[test]
     fn invalid_headset_states() {

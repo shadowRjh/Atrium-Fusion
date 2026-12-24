@@ -51,7 +51,7 @@ public sealed partial class MainWindow
         pane.Add(SettingsGroup(
             DeviceSetting("低电量提醒",DeviceToggle(EnabledLow,v=>ChangeDevice(("low",v),("warn",LowLimit))),"低于阈值时通知一次，电量回升 5% 后恢复检测。"),
             DeviceSetting("低电量阈值",low,"可在设备详情单独设置。"),severe,DeviceSetting("严重低电量阈值",critical),
-            FlagRow("充满电提醒","full","检测到充电达到 100% 时通知。NUT75 和 Alpha Pro 目前只提供电量。"),FlagRow("开始充电提醒","charge")));
+            FlagRow("充满电提醒","full","检测到充电达到 100% 时通知。部分设备不提供充电状态。"),FlagRow("开始充电提醒","charge")));
         pane.Add(DeviceText("低电量提示音",16,true));
         var path=Opt("wave","");
         pane.Add(SettingsGroup(

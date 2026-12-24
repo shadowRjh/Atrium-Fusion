@@ -339,7 +339,9 @@ std::string SettingsServer::Handle(const std::string& request)
         };
         auto value=read(L"target"), expected=read(L"expected");
         if(value>25600 || expected>25600 || (value && !expected))return Reply(L"error",L"DPI 数值无效");
-        const unsigned result=fusion_control_dpi(value,expected);
+        std::wstring id(o.GetNamedString(L"deviceId",L""));
+        if(id.size()!=16 || id.find_first_not_of(L"0123456789abcdef")!=std::wstring::npos)return Reply(L"error",L"设备已改变");
+        const unsigned result=fusion_control_dpi(wcstoull(id.c_str(),nullptr,16),value,expected);
         json::JsonObject r;
         r.SetNamedValue(L"status", json::JsonValue::CreateNumberValue(result>>16));
         r.SetNamedValue(L"dpi", json::JsonValue::CreateNumberValue(result&65535));
@@ -357,9 +359,25 @@ std::string SettingsServer::Handle(const std::string& request)
         r.SetNamedValue(L"flags", json::JsonValue::CreateNumberValue(fusion_status()));
         r.SetNamedValue(L"keyErrors", json::JsonValue::CreateNumberValue(DeviceHotkeyErrors()));
         r.SetNamedValue(L"mouseDpi", json::JsonValue::CreateNumberValue(fusion_dpi()));
-        json::JsonArray levels;
-        for (unsigned i = 0; i < 4; ++i)
-            levels.Append(json::JsonValue::CreateNumberValue(fusion_level(i)));
+        Inventory live;
+        json::JsonArray levels, devices;
+        for (int i=0;i<live.count;++i){
+            const auto& dev=live.rows[i];
+            levels.Append(json::JsonValue::CreateNumberValue(dev.code));
+            json::JsonObject item;
+            item.SetNamedValue(L"id",json::JsonValue::CreateStringValue(DeviceKey(dev.id)));
+            item.SetNamedValue(L"name",json::JsonValue::CreateStringValue(dev.name));
+            item.SetNamedValue(L"transport",json::JsonValue::CreateStringValue(dev.transport));
+            item.SetNamedValue(L"provider",json::JsonValue::CreateStringValue(dev.provider));
+            item.SetNamedValue(L"kind",json::JsonValue::CreateNumberValue(dev.kind));
+            item.SetNamedValue(L"dpi",json::JsonValue::CreateNumberValue(dev.dpi));
+            item.SetNamedValue(L"writable",json::JsonValue::CreateBooleanValue(dev.writable!=0));
+            json::JsonArray presets;
+            for(auto dpi:dev.stages)if(dpi)presets.Append(json::JsonValue::CreateNumberValue(dpi));
+            item.SetNamedValue(L"stages",presets);
+            devices.Append(item);
+        }
+        r.SetNamedValue(L"devices",devices);
         r.SetNamedValue(L"levels", levels);
         return Narrow(std::wstring(r.Stringify()));
     }

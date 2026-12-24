@@ -336,7 +336,7 @@ internal sealed partial class CoreClient : IDisposable
         var connection = _connection;
         if (pipe is not { IsConnected: true } || connection == null || _lifetime.IsCancellationRequested) return null;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(connection.Token, _lifetime.Token);
-        deadline.CancelAfter(TimeSpan.FromSeconds(5)); // includes queueing, writing and the reply
+        deadline.CancelAfter(TimeSpan.FromSeconds(request["op"]?.ToString()=="device-dpi"?18:5)); // includes queueing, writing and the reply
         bool entered = false;
         try
         {
@@ -366,8 +366,8 @@ internal sealed partial class CoreClient : IDisposable
     }
 
     // State from the core, or from the file when it is not running.
-    internal async Task<JsonObject?> MouseDpiAsync(int target,int expected) =>
-        await RequestAsync(new JsonObject{["op"]="device-dpi",["target"]=target,["expected"]=expected}) as JsonObject;
+    internal async Task<JsonObject?> MouseDpiAsync(string identity,int target,int expected) =>
+        await RequestAsync(new JsonObject{["op"]="device-dpi",["deviceId"]=identity,["target"]=target,["expected"]=expected}) as JsonObject;
 
     internal async Task<JsonObject?> DeviceCall(JsonObject request)
     {

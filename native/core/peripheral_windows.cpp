@@ -90,12 +90,12 @@ void DrawPanel(Graphics& g,int width,int height,Look look,bool task){
         const float size=d.large?15.f:13.f;
         auto name=d.Name(i);
         auto value=Percent(i);
-        auto ico=kPeripheralIcons[i];
+        auto ico=d.inventory.Icon(i);
         if(task || k==8 || k==12){
             bool vertical=task && d.edge>=2;
             float tw=vertical?w:w/n,th=vertical?h/n:h;
             float x=vertical?0:pos*tw, y=vertical?pos*th:0;
-            if(!task && i==0 && fusion_dpi())value+=L" · "+std::to_wstring(fusion_dpi());
+            if(!task && d.inventory.rows[i].dpi)value+=L" · "+std::to_wstring(d.inventory.rows[i].dpi);
             Label(g,ico,x,y,24,th,16,rgb,true);
             Label(g,value,x+19,y,tw-20,th,size,task?look.ink:rgb);
             if(k==12)Box(g,x+8,y+th-5,(tw-16)*p,2,1,0xff000000|rgb);
@@ -103,8 +103,8 @@ void DrawPanel(Graphics& g,int width,int height,Look look,bool task){
             float y=8+pos*49.f;
             Label(g,ico,8,y,30,29,16,rgb,true);Label(g,name,36,y,w-112,29,size,look.ink);
             Label(g,value,w-75,y,72,29,size+1,rgb);
-            if(k==6 && i==0 && fusion_dpi())Label(g,std::to_wstring(fusion_dpi())+L" DPI",w-104,y+27,94,18,11,look.ink);
-            float length=w-(k==6 && i==0?120.f:36.f);
+            if(k==6 && d.inventory.rows[i].dpi)Label(g,std::to_wstring(d.inventory.rows[i].dpi)+L" DPI",w-104,y+27,94,18,11,look.ink);
+            float length=w-(k==6 && d.inventory.rows[i].dpi?120.f:36.f);
             int count=k==2?12:k==4?10:1;
             for(int j=0;j<count;j++){
                 float segment=length/count;
@@ -139,7 +139,7 @@ void DrawPanel(Graphics& g,int width,int height,Look look,bool task){
             Label(g,ico,x+9,y,diam,68,16,look.ink,true);
             Label(g,name,x+55,y+9,v-59,22,12,look.ink);
             Label(g,value,x+55,y+27,v-59,25,size+3,rgb);
-            if(i==0&&fusion_dpi()&&k==7)Label(g,std::to_wstring(fusion_dpi())+L" DPI",x+54,y+49,v-58,14,10,look.ink);
+            if(d.inventory.rows[i].dpi&&k==7)Label(g,std::to_wstring(d.inventory.rows[i].dpi)+L" DPI",x+54,y+49,v-58,14,10,look.ink);
         }
     }
 }
@@ -240,7 +240,8 @@ int Pick(int group){
         unsigned v=fusion_level(i);
         int level=v?int(v&127)-1:101;
         int r=v?120-level:0;
-        if(v && ((d.rule==0&&i==active)||(d.rule==2&&i==active&&level>0)||(d.rule==3&&i==0)||(d.rule==4&&i==2)||(d.rule==5&&i==1)))r+=150;
+        int type=int(d.inventory.rows[i].kind);
+        if(v && ((d.rule==0&&type==active)||(d.rule==2&&type==active&&level>0)||(d.rule==3&&type==0)||(d.rule==4&&type==2)||(d.rule==5&&type==1)))r+=150;
         if(d.rule==2 && v && level<=d.Threshold(i))r+=400;
         if(r>score){score=r;best=i;}
     }
@@ -258,7 +259,7 @@ void Tray(HWND host,int group,int index){
         Graphics g(&bmp);g.Clear(Color(0u));g.SetSmoothingMode(SmoothingModeAntiAlias);g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
         auto rgb=Tone(index,palette[d.theme]);
         if(d.trayStyle<=1)Box(g,0,0,48,48,d.trayStyle==0?24.f:10.f,0xff000000|rgb);
-        if(d.trayStyle==3||d.trayStyle==4)Label(g,kPeripheralIcons[index],0,0,48,d.trayStyle==4?48.f:22.f,d.trayStyle==4?40.f:22.f,rgb,true);
+        if(d.trayStyle==3||d.trayStyle==4)Label(g,d.inventory.Icon(index),0,0,48,d.trayStyle==4?48.f:22.f,d.trayStyle==4?40.f:22.f,rgb,true);
         if(d.trayStyle!=4)Label(g,Percent(index,false),0,d.trayStyle==3?21.f:0.f,48,d.trayStyle==3?27.f:48.f,
              Percent(index,false).size()==3?20.f:d.trayStyle==3?23.f:29.f,d.trayStyle<=1?0xffffff:rgb);
     }
@@ -284,7 +285,7 @@ void RefreshDeviceDisplays(HWND host,bool paused,bool reset){
     previousPointer=pt;
     auto look=d.widget?Skin(d):styles[0];
     auto sig=std::to_wstring(active)+std::to_wstring(paused)+std::to_wstring(fusion_dpi());
-    for(unsigned i=0;i<4;++i)sig+=L";"+std::to_wstring(fusion_level(i));
+    for(int i:d.order)sig+=L";"+std::to_wstring(fusion_level(i));
     if(d.widget && d.skin==13)
         sig+=L";"+std::to_wstring(look.layout)+L";"+std::to_wstring(look.bg)+L";"+std::to_wstring(look.ink)+L";"+std::to_wstring(look.accent);
     if(!reset&&!forceUpdate&&sig==lastSignature)return;

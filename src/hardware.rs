@@ -54,6 +54,7 @@ extern "system" {
 extern "system" {
     fn HidD_GetAttributes(h: Handle, a: *mut Attr) -> u8;
     fn HidD_GetProductString(h: Handle, p: *mut u16, n: u32) -> u8;
+    fn HidD_GetManufacturerString(h: Handle, p: *mut u16, n: u32) -> u8;
     fn HidD_GetPreparsedData(h: Handle, p: *mut *mut u8) -> u8;
     fn HidD_FreePreparsedData(p: *mut u8) -> u8;
     fn HidP_GetCaps(p: *mut u8, c: *mut u16) -> i32;
@@ -141,7 +142,7 @@ fn single(g: &Guid, prefix: &str, suffix: &str) -> Option<Device> {
             0,
         )
     };
-    (h != -1).then_some(Device(h))
+    (h != -1).then(|| Device(h))
 }
 
 impl Device {
@@ -208,6 +209,13 @@ impl Device {
     fn product(&self) -> String {
         let mut p = [0u16; 126];
         if unsafe { HidD_GetProductString(self.0, p.as_mut_ptr(), 252) } == 0 {
+            return String::new();
+        }
+        String::from_utf16_lossy(p.split(|c| *c == 0).next().unwrap_or_default())
+    }
+    fn manufacturer(&self) -> String {
+        let mut p = [0u16; 126];
+        if unsafe { HidD_GetManufacturerString(self.0, p.as_mut_ptr(), 252) } == 0 {
             return String::new();
         }
         String::from_utf16_lossy(p.split(|c| *c == 0).next().unwrap_or_default())
@@ -281,23 +289,55 @@ impl Device {
 }
 fn nut() -> Option<Reading> {
     let dev = single(&HID, r"\\?\hid#vid_0c45&pid_fef9&mi_03#", "")?;
-    if !dev.checked(0x0c45, 0xfef9, 0xff60, 0x61, 65, 0)
-        || !matches!(dev.product().trim(), "NUT75 2.4G" | "2.4G Dongle")
-    {
+    if !dev.checked(0x0c45, 0xfef9, 0xff60, 0x61, 65, 0) || dev.product().trim() != "NUT75 2.4G" {
         return None;
     }
     keyboard(&dev.query::<65>(&NUT, |r| r.starts_with(&[0, 0x55, 0x10]))?)
 }
 fn pad() -> Option<Reading> {
     let dev = single(&HID, r"\\?\hid#vid_413d&pid_2104&mi_02#", "")?;
-    if !dev.checked(0x413d, 0x2104, 0xff7a, 1, 65, 0) {
+    if !dev.checked(PAD_USB.0, PAD_USB.1, 0xff7a, 1, 65, 0) {
         return None;
     }
-    gamepad(&dev.query::<65>(&PAD, |r| gamepad(r).is_some())?)
+    pad_power(&dev)
+}
+fn pad_power(dev: &Device) -> Option<Reading> {
+    gamepad(&dev.query_timed::<65>(&PAD, |r| gamepad(r).is_some(), 240)?)
+}
+// The C547 receiver is shared by several Logitech models. Verify the
+// paired unit via HID++ feature 0x0005 before choosing this fast path.
+fn g502(dev: &Device) -> bool {
+    let query = |feature: u8, function: u8, offset: u8, arg: u8| {
+        let frame = [0x11, 1, feature, function | 0x0a, offset, arg];
+        dev.query_timed::<20>(&frame, |r| r[..4] == frame[..4], 160)
+    };
+    let Some(feature) = query(0, 0, 0, 5)
+        .map(|r| r[4])
+        .filter(|f| (1..=254).contains(f))
+    else {
+        return false;
+    };
+    let Some(len) = query(feature, 0, 0, 0)
+        .map(|r| r[4])
+        .filter(|n| (1..=48).contains(n))
+    else {
+        return false;
+    };
+    let mut model = Vec::new();
+    for i in (0..len).step_by(16) {
+        let Some(reply) = query(feature, 0x10, i, 0) else {
+            return false;
+        };
+        model.extend_from_slice(&reply[4..]);
+    }
+    std::str::from_utf8(&model[..len as usize]).is_ok_and(|name| {
+        name.trim_matches([' ', '\0'])
+            .eq_ignore_ascii_case("G502 X LIGHTSPEED")
+    })
 }
 fn logitech() -> Option<(Reading, u16)> {
     let dev = single(&HID, r"\\?\hid#vid_046d&pid_c547&mi_02&col02#", "")?;
-    if !dev.checked(0x046d, 0xc547, 0xff00, 2, 20, 0x11) {
+    if !dev.checked(0x046d, 0xc547, 0xff00, 2, 20, 0x11) || !g502(&dev) {
         return None;
     }
     // Only G502 X's primary Lightspeed slot. Look up the feature instead of hardcoding its index.
@@ -362,21 +402,6 @@ pub fn probe(index: usize) -> Option<(Reading, u16)> {
     }?;
     Some((reading, 0))
 }
-pub fn inspect() {
-    for (g, prefix) in [
-        (&HID, r"\\?\hid#vid_0c45&pid_fef9&mi_03#"),
-        (&HID, r"\\?\hid#vid_046d&pid_c547&mi_02&col02#"),
-        (&HID, r"\\?\hid#vid_413d&pid_2104&mi_02#"),
-        (&AUDIO, r"\\?\usb#vid_39a5&pid_3ff1&mi_00#"),
-        (&MISIOM, r"\\?\usb#vid_39a5&pid_3ff1&mi_00#"),
-    ] {
-        println!(
-            "{} present={} product={}",
-            prefix,
-            paths(g).iter().filter(|s| s.starts_with(prefix)).count(),
-            single(g, prefix, "")
-                .map(|d| d.product())
-                .unwrap_or_default()
-        );
-    }
-}
+#[path = "inventory.rs"]
+mod inventory;
+pub(crate) use inventory::inventory;

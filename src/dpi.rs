@@ -213,7 +213,7 @@ pub(super) fn control(target: u16, expected: u16) -> Option<(u32, u16)> {
 
 fn control_once(target: u16, expected: u16) -> Option<(u32, u16)> {
     let dev = single(&HID, r"\\?\hid#vid_046d&pid_c547&mi_02&col02#", "")?;
-    if !dev.checked(0x046d, 0xc547, 0xff00, 2, 20, 0x11) {
+    if !dev.checked(0x046d, 0xc547, 0xff00, 2, 20, 0x11) || !super::g502(&dev) {
         return None;
     }
     transfer(&dev, target, expected)

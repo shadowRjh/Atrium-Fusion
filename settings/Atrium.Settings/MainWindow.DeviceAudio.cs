@@ -124,13 +124,13 @@ public sealed partial class MainWindow
     }
     private async Task ClearDeviceHistory()
     {
-        if(await AskAsync(new ContentDialog{Title="清除外设历史读数？",Content="清除本配置的电量记录，并在趋势图中忽略此前的 MyFinder 样本。保留 MyFinder 原始文件。清除后无法撤销。",
+        if(await AskAsync(new ContentDialog{Title="清除外设历史读数？",Content="清除本配置保存的电量记录。清除后无法撤销。",
             PrimaryButtonText="清除",CloseButtonText="取消",DefaultButton=ContentDialogButton.Close})!=ContentDialogResult.Primary)return;
         try{
             var dir=System.IO.Path.Combine(CoreClient.DataDirectory,"PeripheralHistory");
             Directory.CreateDirectory(dir);
             File.WriteAllText(System.IO.Path.Combine(dir,"reset.txt"),DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture));
-            for(int i=0;i<8;i++)File.Delete(System.IO.Path.Combine(dir,$"day-{i}.csv"));
+            for(int i=0;i<8;i++)File.Delete(System.IO.Path.Combine(dir,$"devices-{i}.csv"));
             _archive=new();
             _archiveLoaded=false;
             DeviceMessage("已清除当前配置的历史读数。");
@@ -151,14 +151,14 @@ public sealed partial class MainWindow
             FlagRow("主面板常驻应用音量","apps","显示最多两个活跃应用的音量控制。"),
             FlagRow("常驻扬声器 / 耳机切换","switches","耳机休眠或离线时仍保留切换按钮。"),
             FlagRow("主面板仅显示电量","batteryOnly","隐藏面板中的音频模块，保留快捷键。"),
-            DeviceSetting("连接耳机自动切换音源",Choices("autoAudio",["关闭","连入切耳机","连入切换 · 断开切回"]),"根据 Alpha Pro 电量读数判断，连续两次未读到视为断开。")));
+            DeviceSetting("连接耳机自动切换音源",Choices("autoAudio",["关闭","连入切耳机","连入切换 · 断开切回"]),"根据已识别的耳机判断，连续两次未读到视为断开。")));
         bool special=Opt("headsetScope",false);
         int offset=special?3:0;
         pane.Add(DeviceText("设备绑定与全局快捷键",16,true));
         _keyReport=DeviceNote("");
         KeyStatus();
         pane.Add(SettingsGroup(
-            DeviceSetting("端点绑定作用域",DeviceSegments(["全局默认","Misiom Alpha Pro"],special?1:0,i=>ChangeDevice(("headsetScope",i==1))),"选择专属配置后，耳机在线时优先使用绑定的端点。"),
+            DeviceSetting("端点绑定作用域",DeviceSegments(["全局默认",Live.FirstOrDefault(d=>d.Kind==2)?.Name??"耳机"],special?1:0,i=>ChangeDevice(("headsetScope",i==1))),"选择专属配置后，耳机在线时优先使用绑定的端点。"),
             DeviceSetting("扬声器按钮",EndpointList("outputs",offset)),
             DeviceSetting("耳机按钮",EndpointList("outputs",offset+1)),
             DeviceSetting("麦克风按钮",EndpointList("inputs",offset+2)),

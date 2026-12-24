@@ -32,7 +32,7 @@ try {
         $cmakeRoot = "$vs\Common7\IDE\CommonExtensions\Microsoft\CMake"
         $env:Path = "$cmakeRoot\CMake\bin;$cmakeRoot\Ninja;$env:Path"
     }
-    foreach ($tool in 'cl.exe','cmake','ctest','ninja','cargo','dotnet') {
+    foreach ($tool in 'cl.exe','cmake','ctest','ninja','cargo','dotnet','python') {
         Get-Command $tool -ErrorAction Stop | Out-Null
     }
 
@@ -47,6 +47,7 @@ try {
     $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
     $env:DOTNET_NOLOGO = '1'
 
+    Invoke-BuildStep cargo @('fetch','--locked')
     Invoke-BuildStep cargo @('test','--offline','--locked')
     Invoke-BuildStep cargo @('build','--offline','--locked','--lib','--release')
     Invoke-BuildStep cmake @('-S','native','-B',$build,'-G','Ninja','-DCMAKE_BUILD_TYPE=Release',
@@ -65,10 +66,12 @@ try {
     $project = 'settings\Atrium.Settings\Atrium.Settings.csproj'
     $restore = @('restore',$project,'--locked-mode')
     if ($NuGetSource) { $restore += @('--source',$NuGetSource,'-p:NuGetAudit=false') }
+    Invoke-BuildStep dotnet @('run','--project','tests/PeripheralIdentity','-c','Release','-p:NuGetAudit=false')
     Invoke-BuildStep dotnet $restore
     Invoke-BuildStep dotnet @('publish',$project,'-c','Release','--no-restore','-o',"$stage\Settings",
         '-p:AtriumDevelopment=true','-p:AtriumPortableStartup=true','-p:DebugType=None','-p:DebugSymbols=false','-p:CopyOutputSymbolsToPublishDirectory=false')
 
+    Invoke-BuildStep python @('tools/pack-readers.py',$stage)
     Copy-Item -LiteralPath "$build\Atrium.exe",'LICENSE','README.md' -Destination $stage
     Copy-Item -LiteralPath 'locales' -Destination $stage -Recurse
     Copy-Item -LiteralPath 'assets\fonts' -Destination "$stage\Fonts" -Recurse

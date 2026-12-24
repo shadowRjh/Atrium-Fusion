@@ -4,10 +4,10 @@ use std::path::Path;
 
 // Eight UTC day slots cover a complete rolling seven-day window. Encoded zero
 // means "no sample", while an actual 0% is encoded as 1.
-pub fn append(dir: &Path, time: u64, levels: [u8; 4]) -> io::Result<()> {
+pub fn append(dir: &Path, time: u64, levels: &[(u64, u8)]) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let day = time / 86400;
-    let file = dir.join(format!("day-{}.csv", day % 8));
+    let file = dir.join(format!("devices-{}.csv", day % 8));
     let previous = match fs::metadata(&file) {
         Ok(m) => m,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -23,20 +23,25 @@ pub fn append(dir: &Path, time: u64, levels: [u8; 4]) -> io::Result<()> {
         dir,
         time,
         levels,
-        modified.as_secs() / 86400 != day || previous.len() > 256 * 1024,
+        modified.as_secs() / 86400 != day || previous.len() > 2 * 1024 * 1024,
     )
 }
 
-fn write(dir: &Path, time: u64, levels: [u8; 4], reset: bool) -> io::Result<()> {
-    let file = dir.join(format!("day-{}.csv", time / 86400 % 8));
+fn write(dir: &Path, time: u64, levels: &[(u64, u8)], reset: bool) -> io::Result<()> {
+    let file = dir.join(format!("devices-{}.csv", time / 86400 % 8));
     let mut f = OpenOptions::new()
         .write(true)
         .create(true)
         .append(!reset)
         .truncate(reset)
         .open(file)?;
-    let [a, b, c, d] = levels;
-    f.write_all(format!("{time},{a},{b},{c},{d}\n").as_bytes())
+    use std::fmt::Write as _;
+    let mut line = time.to_string();
+    for (id, code) in levels {
+        let _ = write!(&mut line, ",{id:016x}:{code}");
+    }
+    line.push('\n');
+    f.write_all(line.as_bytes())
 }
 
 #[test]
@@ -46,12 +51,12 @@ fn history_round_trip() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    let f = dir.join(format!("day-{}.csv", t / 86400 % 8));
-    append(&dir, t, [0, 1, 101, 229]).unwrap();
-    append(&dir, t, [1, 2, 3, 4]).unwrap();
+    let f = dir.join(format!("devices-{}.csv", t / 86400 % 8));
+    append(&dir, t, &[(10, 0), (2, 229)]).unwrap();
+    append(&dir, t, &[(2, 1)]).unwrap();
     assert_eq!(
         fs::read_to_string(&f).unwrap(),
-        format!("{t},0,1,101,229\n{t},1,2,3,4\n")
+        format!("{t},000000000000000a:0,0000000000000002:229\n{t},0000000000000002:1\n")
     );
     fs::remove_file(f).unwrap();
     fs::remove_dir(dir).unwrap();

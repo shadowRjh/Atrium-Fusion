@@ -2,6 +2,7 @@
 // scene/hit-target building with icon caching, and window/AppBar placement.
 #include "bar.h"
 #include "bar_entries.h"
+#include "fusion.h"
 
 #include "clock.h"
 #include "render/ui_font.h"
@@ -85,7 +86,8 @@ struct Bar::LayoutMetrics {
     bool showTray = false;
     bool showIme = false;
     bool showStatus = false, showDevices = false;
-    bool showPc = false, showBin = false, showPad = false, wide = false;
+    bool showPc = false, showBin = false, wide = false;
+    int deviceSlots = 0;
     bool showNotifications = false;
     bool showDesktop = false;
     bool showMusic = false;
@@ -233,7 +235,7 @@ Bar::LayoutMetrics Bar::ComputeLayoutMetrics(const RelayoutTarget& target)
     m.wide = m.showDevices && !st.compactPeripherals && target.mi.rcMonitor.right - target.mi.rcMonitor.left >= Px(1200, s);
     m.showPc = showRight && st.showThisPc;
     m.showBin = showRight && st.showRecycleBin;
-    m.showPad = m.wide && (deviceStamp_ >> 24) != 0;
+    m.deviceSlots=m.showDevices ? (m.wide ? std::clamp(Inventory{}.count,1,4) : 1) : 0;
     m.showNotifications = showRight && st.showNotifications;
     m.showDesktop = showRight && st.showDesktop;
     m.showMusic = showRight && st.showNowPlaying && musicShown_;
@@ -265,7 +267,7 @@ Bar::LayoutMetrics Bar::ComputeLayoutMetrics(const RelayoutTarget& target)
     // Show Desktop: a narrow slot at the bar's right end, a thin line in it, as the system taskbar's.
     m.deskW = m.showDesktop ? std::max(Px(10, s), int(std::lround(m.icon * 0.45))) : 0;
     const int rightPlates = int(m.showStacks) + int(m.showTray) + int(m.showIme) + int(m.showStatus) + int(m.showMusic) + int(m.showNotifications)
-                            + int(m.showPc) + int(m.showBin) + int(m.showDevices) + 2 * int(m.wide) + int(m.showPad);
+                            + int(m.showPc) + int(m.showBin) + m.deviceSlots;
     m.rightCount = rightPlates + int(m.clockW != 0) + int(m.showDesktop);
     m.groupGap = m.rightCount ? m.sepGap : 0;
 
@@ -392,15 +394,16 @@ void Bar::BuildLayoutScene(const RelayoutTarget& target, const LayoutMetrics& m)
         cursor -= m.gap;
         return left;
     };
+    Inventory devices;
     std::array<RightEntry, 14> right{{{kDesktopKey, m.deskW, L"", m.showDesktop},
                                      {kNotifyKey, m.plate, dnd_ ? L"\uE7ED" : L"\uEA8F", m.showNotifications},
                                      {kClockKey, m.clockW, L"", m.clockW != 0},
                                      {kMusicKey, m.plate, L"", m.showMusic},
                                      {kStatusKey, m.statusW, L"", m.showStatus},
-                                     {L"#dev3", m.plate, L"\uE7FC", m.showPad},
-                                     {L"#dev2", m.plate, L"\uE7F6", m.showDevices},
-                                     {L"#dev1", m.plate, L"\uE765", m.wide},
-                                     {L"#dev0", m.plate, L"\uE962", m.wide},
+                                     {L"#dev3", m.plate, devices.Icon(3), m.deviceSlots>3},
+                                     {L"#dev2", m.plate, devices.Icon(2), m.deviceSlots>2},
+                                     {L"#dev1", m.plate, devices.Icon(1), m.deviceSlots>1},
+                                     {L"#dev0", m.plate, devices.Icon(0), m.deviceSlots>0},
                                      {kImeKey, m.plate, L"", m.showIme},
                                      {kTrayKey, m.plate, L"\uE70E", m.showTray},
                                      {kStacksKey, m.plate, L"", m.showStacks},

@@ -140,7 +140,7 @@ public sealed partial class MainWindow : Window, IDisposable
         {
             if (message == App.OpenPageMessage)
             {
-                if (wparam.ToUInt64() == PeripheralPage && lparam.ToInt64() is >= 1 and <= 4)
+                if (wparam.ToUInt64() == PeripheralPage && lparam.ToInt64() is >= 1 and <= 16)
                     SelectPeripheral((int)lparam - 1);
                 if (wparam.ToUInt64() < (ulong)_mains.Length) SelectPage((int)wparam.ToUInt64());
                 return IntPtr.Zero;

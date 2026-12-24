@@ -503,7 +503,7 @@ void InitializeSubsystems(HINSTANCE instance, Settings& settings)
     g_app.control = std::make_unique<ControlCenter>(instance);
     g_app.control->onChanged = UpdateStatus, g_app.control->onStage = SetStageManager;
     g_app.control->onPeripheral = [](unsigned index) {
-        if (index < 4) OpenSettings((L"peripherals --device " + std::to_wstring(index)).c_str());
+        if (index < 16) OpenSettings((L"peripherals --device " + std::to_wstring(index)).c_str());
     };
     g_app.start->onStatusRequest = UpdateStatus;
     g_app.calendar = std::make_unique<CalendarPanel>(instance);

@@ -57,7 +57,7 @@ LRESULT CALLBACK HostProc(HWND h, UINT m, WPARAM w, LPARAM l)
         if (g_app.gaming) return 0;
         if (w>=kPeripheralHotkey && w<kPeripheralHotkey+3) g_app.control->UseBinding(int(w)-kPeripheralHotkey);
         else if (w == 1100) ActiveBar().RevealOverGame();
-        else if (w == 1101) ToggleDevices(ActiveBar().EntryRect(L"#dev2"));
+        else if (w == 1101) ToggleDevices(ActiveBar().EntryRect(L"#dev0"));
         else if (w >= 1110 && w <= 1129) g_app.control->QuickAudio(w >= 1120, unsigned(w % 10));
         return 0;
     }
@@ -102,12 +102,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     auto* startupArguments = CommandLineToArgvW(GetCommandLineW(), &argumentCount);
     std::vector<std::wstring> args(startupArguments, startupArguments + (startupArguments ? argumentCount : 0));
     LocalFree(static_cast<HLOCAL>(startupArguments));
+    if(args.size()==2 && args[1]==L"--fusion-inventory")return fusion_inventory();
     if (args.size() == 3 && args[1] == L"--fusion-probe" && args[2].size() == 1 && args[2][0] >= L'0' && args[2][0] <= L'3')
         return fusion_child(unsigned(args[2][0] - L'0'));
-    if (args.size()==4 && args[1]==L"--fusion-dpi-worker"){
+    if (args.size()==5 && args[1]==L"--fusion-dpi-worker"){
         for(int i=2;i<=3;i++)
             if(args[i].empty() || args[i].size()>5 || args[i].find_first_not_of(L"0123456789")!=std::wstring::npos)return 2;
-        return fusion_dpi_child(unsigned(wcstoul(args[2].c_str(),nullptr,10)),unsigned(wcstoul(args[3].c_str(),nullptr,10)));
+        return fusion_dpi_child(unsigned(wcstoul(args[2].c_str(),nullptr,10)),unsigned(wcstoul(args[3].c_str(),nullptr,10)),wcstoull(args[4].c_str(),nullptr,10));
     }
     if (args.size() == 2 && args[1] == L"--fusion-check") {
         winrt::init_apartment(winrt::apartment_type::multi_threaded);
@@ -115,11 +116,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         bool muted = false;
         const int mic = MicLevel(muted);
         fusion_refresh();
-        Sleep(9000);
+        for(int n=0;n<250 && !fusion_completed();++n)Sleep(100);
         std::ofstream report(std::filesystem::path(ExeDir()) / L"fusion-check.txt");
         report << "Portable profile " << (std::filesystem::path(DataDirectory()) == std::filesystem::path(ExeDir()) / L"TestProfile") << "\n";
         report << "Playback " << outputs.size() << "\nRecording " << inputs.size() << "\nMicrophone readable " << (mic >= 0) << "\n";
-        for (unsigned i = 0; i < 4; ++i) {
+        Inventory live;
+        report << "Reader error " << ((fusion_status()&8)!=0) << "\n";
+        for (int i = 0; i < live.count; ++i) {
             const auto code = fusion_level(i);
             report << "Device " << i << " " << (code ? int(code & 127) - 1 : -1) << "\n";
         }
@@ -143,7 +146,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         MSG msg{};
         const auto started = GetTickCount64();
         while (panel.Visible() && GetMessageW(&msg, nullptr, 0, 0) > 0) {
-            if (render && GetTickCount64() - started > 8500) {
+            if(SyncInventory(nullptr))panel.RefreshInventory();
+            if (render && ((fusion_completed() && GetTickCount64() - started > 8500) || GetTickCount64() - started > 27000)) {
                 bool saved[2]{};
                 for (unsigned i = 0; i < 2; ++i)
                     panel.TestPage(i, [&](IDXGISwapChain1* swap) { saved[i] = SaveFusionFrame(swap, i); });

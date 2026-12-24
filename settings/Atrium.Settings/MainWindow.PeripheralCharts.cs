@@ -149,21 +149,21 @@ public sealed partial class MainWindow
     private StackPanel DeviceName(int index)
     {
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7, HorizontalAlignment = HorizontalAlignment.Center };
-        row.Children.Add(new FontIcon { Glyph = PeripheralArchive.Glyphs[index], FontSize = 15,
+        row.Children.Add(new FontIcon { Glyph = PeripheralArchive.Glyphs[Live[index].Kind], FontSize = 15,
             Foreground = GaugeInk(index,PeripheralSample.Percent(Code(index))) });
         row.Children.Add(DeviceText(Alias(index),14,true));
         return row;
     }
 
-    private string DeviceConnection(int i) => Code(i) == 0 ? "未连接或暂时无读数" :
-        (Code(i) & 128) != 0 ? "USB / 2.4G  ·  充电中" : "USB / 2.4G  ·  已连接";
+    private string DeviceConnection(int i) => Live[i].Transport +
+        (Code(i)==0?"  ·  未提供电量":(Code(i)&128)!=0?"  ·  充电中":"  ·  已连接");
 
     private string BatteryHint(int i)
     {
         var samples = _archive.Lines[i];
         if (Code(i) == 0 && samples.Count > 0)
             return $"上次 {DateTimeOffset.FromUnixTimeSeconds(samples[^1].Time).LocalDateTime:MM/dd HH:mm}   ·   {samples[^1].Percent}%";
-        string dpi = i == 0 && _battery is { MouseDpi: > 0 } ? $"   ·   {_battery.MouseDpi} DPI" : "";
+        string dpi = Live[i].Dpi>0 ? $"   ·   {Live[i].Dpi} DPI" : "";
         return _archive.Estimate(i, Code(i), Opt("continuous", false)) + dpi;
     }
 
@@ -173,7 +173,7 @@ public sealed partial class MainWindow
         if (row)
         {
             var label = DeviceText(Alias(i),13,true);
-            var type = DeviceText(PeripheralArchive.Kinds[i],12,false,true);
+            var type = DeviceText(PeripheralArchive.Kinds[Live[i].Kind],12,false,true);
             var level = DeviceText(Code(i) > 0 ? $"{PeripheralSample.Percent(Code(i))}%" : "—",15,true);
             level.Foreground = GaugeInk(i,PeripheralSample.Percent(Code(i)));
             panel.Children.Add(DeviceLine(label, level));
@@ -211,7 +211,7 @@ public sealed partial class MainWindow
         var details = new StackPanel { Spacing = 12 };
         var name = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
         name.Children.Add(DeviceText(Alias(i),18,true));
-        name.Children.Add(DeviceText($"{PeripheralArchive.Kinds[i]}   ·   {DeviceConnection(i)}",13,false,true));
+        name.Children.Add(DeviceText($"{PeripheralArchive.Kinds[Live[i].Kind]}   ·   {DeviceConnection(i)}",13,false,true));
         name.Children.Add(DeviceText(BatteryHint(i),13,false,true));
         var header = new Grid { ColumnSpacing=16 };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width=GridLength.Auto });
@@ -220,7 +220,7 @@ public sealed partial class MainWindow
         header.Children.Add(BatteryRing(Code(i),68,GaugeInk(i,PeripheralSample.Percent(Code(i)))));
         header.Children.Add(name);
         var actions=DeviceActions();
-        if(i==0)actions.Children.Add(DeviceButton("DPI 档位",()=>_dpiBox?.StartBringIntoView(
+        if(CanSetDpi(i))actions.Children.Add(DeviceButton("DPI 档位",()=>_dpiBox?.StartBringIntoView(
             new BringIntoViewOptions {VerticalAlignmentRatio=0.1,AnimationDesired=!Opt("reduce",false)})));
         var more=DeviceButton("···",()=>{});
         more.Flyout=DeviceMenu(i);
@@ -279,8 +279,8 @@ public sealed partial class MainWindow
                 }));
             }
         }
-        int[] filtered = _order.Where(i => (i==0 && "DPI 鼠标灵敏度 自定义档位".Contains(_deviceFilter,StringComparison.OrdinalIgnoreCase)) || Alias(i).Contains(_deviceFilter,StringComparison.OrdinalIgnoreCase) || PeripheralArchive.Names[i].Contains(_deviceFilter,StringComparison.OrdinalIgnoreCase)
-            || PeripheralArchive.Kinds[i].Contains(_deviceFilter,StringComparison.OrdinalIgnoreCase)).ToArray();
+        int[] filtered = _order.Where(i => (Live[i].Dpi>0 && "DPI 鼠标灵敏度 自定义档位".Contains(_deviceFilter,StringComparison.OrdinalIgnoreCase)) || Alias(i).Contains(_deviceFilter,StringComparison.OrdinalIgnoreCase) || Live[i].Name.Contains(_deviceFilter,StringComparison.OrdinalIgnoreCase)
+            || PeripheralArchive.Kinds[Live[i].Kind].Contains(_deviceFilter,StringComparison.OrdinalIgnoreCase)).ToArray();
         var items = (_urgent ? filtered.OrderBy(i => Code(i) == 0 ? 200 : PeripheralSample.Percent(Code(i))) : filtered.AsEnumerable()).ToArray();
         if (!items.Contains(_chosen) && items.Length > 0) _chosen = items[0];
         DeviceEditor(items.Length==0?-1:_chosen);
@@ -289,10 +289,10 @@ public sealed partial class MainWindow
         _moveDown.IsEnabled = !_urgent && items.Length > 0 && index < _order.Length - 1;
         if (items.Length == 0)
         {
-            if(_deviceBody.Children.Count==0)_deviceBody.Children.Add(DeviceText("没有匹配的设备或设置。",14,false,true));
+            if(_deviceBody.Children.Count==0)_deviceBody.Children.Add(DeviceText(_deviceFilter.Length>0?"没有匹配的设备或设置。":"尚未检测到可显示的外设。连接接收器或蓝牙设备后会自动刷新。",14,false,true));
             return;
         }
-        if (_listView)
+        if (_listView || items.Length>4)
         {
             var split = new Grid { ColumnSpacing = 12 };
             split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(218) });
@@ -313,9 +313,7 @@ public sealed partial class MainWindow
             _deviceBody.Children.Add(split);
             return;
         }
-        long yesterday = DateTimeOffset.UtcNow.AddDays(-1).ToUnixTimeSeconds();
-        int[] visible = items.Where(i => Code(i) != 0 || _archive.Lines[i].LastOrDefault().Time >= yesterday).ToArray();
-        if (visible.Length == 0) visible = items;
+        int[] visible = items;
         var cards = new Grid { ColumnSpacing = 12 };
         for (int k=0; k<visible.Length; ++k)
         {
@@ -325,14 +323,6 @@ public sealed partial class MainWindow
             cards.Children.Add(card);
         }
         _deviceBody.Children.Add(cards);
-        int[] inactive = items.Except(visible).ToArray();
-        if (inactive.Length > 0)
-        {
-            var rest = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-            rest.Children.Add(DeviceText("暂无读数",12,false,true));
-            foreach (int k in inactive) rest.Children.Add(DeviceButton(PeripheralArchive.Names[k],() => { _chosen = k; DrawPeripherals(); }));
-            _deviceBody.Children.Add(rest);
-        }
         _deviceBody.Children.Add(DeviceDetails(_chosen));
     }
 }

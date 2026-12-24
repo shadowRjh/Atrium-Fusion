@@ -6,19 +6,13 @@ use std::os::windows::ffi::OsStringExt;
 use std::sync::atomic::AtomicU64;
 static HISTORY: OnceLock<std::path::PathBuf> = OnceLock::new();
 static COMPLETED: AtomicU64 = AtomicU64::new(0);
-// A manual DPI sync can wake the mouse before the next battery poll.
-// Keep its timestamp separate so it never revives an old battery reading.
-static MOUSE_DPI: AtomicU64 = AtomicU64::new(0);
-fn remember_dpi(value: u32) {
-    MOUSE_DPI.store(
-        (u64::from(now()) << 16) | u64::from(value),
-        Ordering::Release,
-    );
-}
+mod discovery;
+mod snapshot;
+pub use snapshot::*;
 static MOUSE_IO: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const DPI_REPLY: i32 = 0x4d00_0000;
 #[no_mangle]
-pub extern "C" fn fusion_dpi_child(target: u32, expected: u32) -> i32 {
+pub extern "C" fn fusion_dpi_child(target: u32, expected: u32, identity: u64) -> i32 {
     if target != 0 && (!(50..=25600).contains(&target) || !(50..=25600).contains(&expected)) {
         return 0;
     }
@@ -32,52 +26,12 @@ pub extern "C" fn fusion_dpi_child(target: u32, expected: u32) -> i32 {
     {
         return 0;
     }
+    if !discovery::native_target(identity) {
+        return 0;
+    }
     match hardware::mouse_control(target as u16, expected as u16) {
         Some((status, value)) => DPI_REPLY | ((status as i32) << 16) | i32::from(value),
         None => 0,
-    }
-}
-// A stale click, invalid value or timeout must not appear as a successful write.
-// 0 success, 1 unavailable, 2 stale, 3 unsupported, 4 no confirmation, 5 busy.
-#[no_mangle]
-pub extern "C" fn fusion_control_dpi(target: u32, expected: u32) -> u32 {
-    if PAUSED.load(Ordering::Acquire) {
-        return 5 << 16;
-    }
-    let Ok(_guard) = MOUSE_IO.try_lock() else {
-        return 5 << 16;
-    };
-    if target != 0 && (expected == 0 || expected != fusion_dpi()) {
-        return (2 << 16) | fusion_dpi();
-    }
-    if target > 25600 || (target != 0 && target < 50) {
-        return 3 << 16;
-    }
-    let Some(code) = child_result(&[
-        "--fusion-dpi-worker",
-        &target.to_string(),
-        &expected.to_string(),
-    ]) else {
-        return 1 << 16;
-    };
-    if code >> 24 != DPI_REPLY >> 24 {
-        return 1 << 16;
-    }
-    let value = (code & 65535) as u32;
-    if (50..=25600).contains(&value) || value == 0 {
-        remember_dpi(value);
-    }
-    (code & 0xffffff) as u32
-}
-#[no_mangle]
-pub extern "C" fn fusion_dpi() -> u32 {
-    let packed = MOUSE_DPI.load(Ordering::Acquire);
-    if now().wrapping_sub((packed >> 16) as u32) & 0x00ff_ffff
-        > INTERVAL.load(Ordering::Acquire) + 30
-    {
-        0
-    } else {
-        (packed & 65535) as u32
     }
 }
 static KEEP_HISTORY: AtomicBool = AtomicBool::new(true);
@@ -118,18 +72,17 @@ pub extern "C" fn fusion_completed() -> u64 {
 pub extern "C" fn fusion_status() -> u32 {
     u32::from(BUSY.load(Ordering::Acquire))
         | (u32::from(PAUSED.load(Ordering::Acquire)) << 1)
+        | (u32::from(FAILED.load(Ordering::Acquire)) << 3)
         | (u32::from(HISTORY_FAILED.load(Ordering::Acquire)) << 2)
 }
 mod protocol;
-pub use hardware::inspect;
+
 use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
-pub const NAMES: [&str; 4] = ["G502 X", "NUT75", "Alpha Pro", "BIGBIG WON"];
-static LAST: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 static START: OnceLock<thread::Thread> = OnceLock::new();
 static PAUSED: AtomicBool = AtomicBool::new(false);
 static BUSY: AtomicBool = AtomicBool::new(false);
@@ -230,64 +183,49 @@ pub extern "C" fn fusion_refresh() {
         return;
     }
     let _init = INIT.lock().unwrap_or_else(|e| e.into_inner());
-    if BUSY.load(Ordering::Acquire) {
-        return;
-    }
+    FORCE.store(true, Ordering::Release);
     if let Some(t) = START.get() {
         t.unpark();
         return;
     }
     if let Ok(handle) = thread::Builder::new().name("battery".into()).spawn(|| {
+        let mut scanner = discovery::Scanner::default();
         let mut last_record = 0u64;
-        let mut previous = [0u8; 4];
-        'sample: loop {
+        let mut previous = Vec::new();
+        loop {
             if PAUSED.load(Ordering::Acquire) {
                 thread::park_timeout(Duration::from_secs(60));
                 continue;
             }
             BUSY.store(true, Ordering::Release);
-            let mouse = {
-                let _guard = MOUSE_IO.lock().unwrap_or_else(|e| e.into_inner());
-                let (mouse, dpi) = poll_device(0).unwrap_or_default();
-                remember_dpi(u32::from(dpi));
-                mouse
-            };
-            // A game can start while a device probe is in flight. Finish that
-            // request, skip the others, and never publish a partial snapshot.
-            let mut readings = [mouse, 0, 0, 0];
-            for (index, level) in readings.iter_mut().enumerate().skip(1) {
-                if PAUSED.load(Ordering::Acquire) {
-                    BUSY.store(false, Ordering::Release);
-                    continue 'sample;
-                }
-                *level = poll(index).unwrap_or(0);
-            }
-            if PAUSED.load(Ordering::Acquire) {
+            let generation = CHANGE.load(Ordering::Acquire);
+            let force = FORCE.swap(false, Ordering::AcqRel);
+            let guard = MOUSE_IO.lock().unwrap_or_else(|e| e.into_inner());
+            let (rows, failed) = scanner.scan(force);
+            if generation != CHANGE.load(Ordering::Acquire) || PAUSED.load(Ordering::Acquire) {
                 BUSY.store(false, Ordering::Release);
                 continue;
             }
-            let stamp = now() << 8;
             let time = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_millis() as u64;
+            let values = rows.iter().map(|r| (r.id, r.code)).collect::<Vec<_>>();
             if let Some(dir) = HISTORY
                 .get()
                 .filter(|_| KEEP_HISTORY.load(Ordering::Acquire))
             {
-                if readings != previous || time.abs_diff(last_record) >= 30000 {
-                    let failed = history::append(dir, time / 1000, readings).is_err();
+                if previous != values || time.abs_diff(last_record) >= 30000 {
+                    let failed = history::append(dir, time / 1000, &values).is_err();
                     HISTORY_FAILED.store(failed, Ordering::Release);
                     if !failed {
                         last_record = time;
-                        previous = readings;
+                        previous = values;
                     }
                 }
             }
-            for (cell, code) in LAST.iter().zip(readings) {
-                cell.store(stamp | u32::from(code), Ordering::Release);
-            }
-            COMPLETED.store(time, Ordering::Release);
+            publish(rows, failed, time);
+            drop(guard);
             BUSY.store(false, Ordering::Release);
             thread::park_timeout(Duration::from_secs(u64::from(
                 INTERVAL.load(Ordering::Acquire),
@@ -295,17 +233,5 @@ pub extern "C" fn fusion_refresh() {
         }
     }) {
         let _ = START.set(handle.thread().clone());
-    }
-}
-#[no_mangle]
-pub extern "C" fn fusion_level(index: u32) -> u32 {
-    let Some(entry) = LAST.get(index as usize) else {
-        return 0;
-    };
-    let value = entry.load(Ordering::Acquire);
-    if (now().wrapping_sub(value >> 8) & 0x00ff_ffff) > INTERVAL.load(Ordering::Acquire) + 30 {
-        0
-    } else {
-        value & 255
     }
 }

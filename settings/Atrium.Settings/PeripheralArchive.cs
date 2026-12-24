@@ -4,7 +4,8 @@ using System.Text.Json.Nodes;
 
 namespace Atrium.Settings;
 
-internal sealed record PeripheralSample(long Stamp, int Flags, int[] Levels, int MouseDpi, int KeyErrors = 0)
+internal sealed record PeripheralInfo(string Id, string Name, int Kind, string Transport, string Provider, int Dpi, bool Writable, int[] Stages);
+internal sealed record PeripheralSample(long Stamp, int Flags, int[] Levels, PeripheralInfo[] Devices, int KeyErrors = 0)
 {
     internal bool Reading => (Flags & 1) != 0;
     internal bool Paused => (Flags & 2) != 0;
@@ -14,17 +15,36 @@ internal sealed record PeripheralSample(long Stamp, int Flags, int[] Levels, int
 
     internal static PeripheralSample? Parse(JsonNode? node)
     {
-        if (node is not JsonObject obj || obj["op"] is not JsonValue op || !op.TryGetValue<string>(out var kind)
-            || kind != "peripherals" || obj["levels"] is not JsonArray { Count: 4 } values
-            || obj["flags"] is not JsonValue flags || !flags.TryGetValue<int>(out var f)
-            || obj["stamp"] is not JsonValue stamp || !stamp.TryGetValue<long>(out var t)
-            || t < 0 || t > DateTimeOffset.UtcNow.AddDays(1).ToUnixTimeMilliseconds()) return null;
-        var levels = new int[4];
-        for (int i = 0; i < levels.Length; ++i)
-            if (values[i] is not JsonValue v || !v.TryGetValue<int>(out levels[i]) || !Valid(levels[i])) return null;
-        int dpi = obj["mouseDpi"] is JsonValue d && d.TryGetValue<int>(out int value)
-            && value is >= 50 and <= 25600 ? value : 0;
-        return new(t, f, levels, dpi,obj["keyErrors"] is JsonValue k && k.TryGetValue<int>(out var mask)?mask:0);
+        try
+        {
+            if (node is not JsonObject obj || obj["op"]?.GetValue<string>() != "peripherals" ||
+                obj["levels"] is not JsonArray levels || obj["devices"] is not JsonArray devices ||
+                levels.Count != devices.Count || devices.Count > 16) return null;
+            long stamp = obj["stamp"]?.GetValue<long>() ?? -1;
+            if (stamp < 0 || stamp > DateTimeOffset.UtcNow.AddDays(1).ToUnixTimeMilliseconds()) return null;
+            var infos = new List<PeripheralInfo>();
+            var codes = new List<int>();
+            for(int i=0; i<devices.Count; ++i)
+            {
+                if (devices[i] is not JsonObject d) return null;
+                int code = levels[i]?.GetValue<int>() ?? -1;
+                string id = d["id"]?.GetValue<string>() ?? "";
+                string name = d["name"]?.GetValue<string>() ?? "";
+                int kind = d["kind"]?.GetValue<int>() ?? -1;
+                int dpi = d["dpi"]?.GetValue<int>() ?? 0;
+                if (!Valid(code) || kind is <0 or >4 || name.Length is 0 or >64 ||
+                    id.Length!=16 || !id.All(Uri.IsHexDigit) || infos.Any(x=>x.Id==id) ||
+                    dpi!=0 && (kind!=0 || dpi is <50 or >25600)) return null;
+                bool writable = dpi!=0 && d["writable"]?.GetValue<bool>()==true;
+                var stages = (d["stages"] as JsonArray ?? []).Select(x=>x?.GetValue<int>()??0)
+                    .Where(v=>v is >=50 and <=25600).Distinct().Take(8).ToArray();
+                infos.Add(new(id,name,kind,d["transport"]?.GetValue<string>()??"",
+                    d["provider"]?.GetValue<string>()??"",dpi,writable,stages));
+                codes.Add(code);
+            }
+            return new(stamp,obj["flags"]?.GetValue<int>()??0,codes.ToArray(),infos.ToArray(),obj["keyErrors"]?.GetValue<int>()??0);
+        }
+        catch(Exception e) when(e is InvalidOperationException or FormatException or OverflowException) { return null; }
     }
 }
 
@@ -32,80 +52,52 @@ internal readonly record struct PeripheralPoint(long Time, int Percent, bool Bre
 
 internal sealed class PeripheralArchive
 {
-    internal static readonly string[] Names = ["G502 X LIGHTSPEED", "WEIKAV NUT75", "Misiom Alpha Pro", "BIGBIG WON Controller"];
-    internal static readonly string[] Kinds = ["鼠标", "键盘", "耳机", "手柄"];
-    internal static readonly string[] Glyphs = ["\uE962", "\uE765", "\uE7F6", "\uE7FC"];
-    internal List<PeripheralPoint>[] Lines { get; } = [[], [], [], []];
-    internal bool Imported { get; private set; }
+    internal static readonly string[] Kinds = ["鼠标", "键盘", "耳机", "手柄", "其他外设"];
+    internal static readonly string[] Glyphs = ["\uE962", "\uE765", "\uE7F6", "\uE7FC", "\uE772"];
+    internal List<PeripheralPoint>[] Lines { get; } = Enumerable.Range(0,16).Select(_=>new List<PeripheralPoint>()).ToArray();
     internal bool Incomplete { get; private set; }
     private const long Week = 7 * 86400;
 
-    // Import only samples belonging to the four matched models. Never use a
-    // cache entry as evidence that a device is currently connected.
-    private void ReadLegacy(string directory, long now)
-    {
-        if (!File.Exists(Path.Combine(directory, "battery-history.json")) ||
-            !File.Exists(Path.Combine(directory, "wireless-cache.json"))) return;
-        static JsonArray Devices(string path)
-        {
-            using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            if (stream.Length > 16 * 1024 * 1024) throw new InvalidDataException();
-            return JsonNode.Parse(stream)?["devices"] as JsonArray ?? [];
-        }
-        var firstLocal = Lines.Select(line => line.Count == 0 ? long.MaxValue : line[0].Time).ToArray();
-        var ids = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var entry in Devices(Path.Combine(directory, "wireless-cache.json")).OfType<JsonObject>())
-        {
-            int index = Array.FindIndex(Names, n => n.Equals(entry["name"]?.ToString(), StringComparison.OrdinalIgnoreCase));
-            if (index >= 0 && entry["id"]?.ToString() is { Length: > 0 } id) ids[id] = index;
-        }
-        foreach (var device in Devices(Path.Combine(directory, "battery-history.json")).OfType<JsonObject>())
-        {
-            if (!ids.TryGetValue(device["id"]?.ToString() ?? "", out int index) || device["points"] is not JsonArray points) continue;
-            foreach (var point in points.OfType<JsonObject>())
-            {
-                if (point["t"] is not JsonValue t || !t.TryGetValue<long>(out long ms) ||
-                    point["c"] is not JsonValue c || !c.TryGetValue<int>(out int percent) || percent is < 0 or > 100) continue;
-                long time = ms / 1000;
-                if (time < now - Week || time > now || time >= firstLocal[index]) continue;
-                Lines[index].Add(new(time, percent, point["isSegmentStart"] is JsonValue b && b.TryGetValue<bool>(out var start) && start));
-                Imported = true;
-            }
-        }
-    }
-
-    internal static PeripheralArchive Load(string profile, string legacy, long now)
+    // Old positional CSV and name-only caches cannot prove hardware identity.
+    internal static PeripheralArchive Load(string profile, PeripheralInfo[] devices, long now)
     {
         var archive = new PeripheralArchive();
-        var gap = new bool[] { true, true, true, true };
+        var gap = Enumerable.Repeat(true, devices.Length).ToArray();
+        var keys = devices.Select((d,i)=>(d.Id,i)).ToDictionary(x=>x.Id,x=>x.i);
         for (long day = now / 86400 - 7; day <= now / 86400; day++)
         {
-            string file = Path.Combine(profile, "PeripheralHistory", $"day-{day % 8}.csv");
+            string file = Path.Combine(profile, "PeripheralHistory", $"devices-{day % 8}.csv");
             if (!File.Exists(file)) continue;
             try
             {
                 using var stream = File.Open(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                if (stream.Length > 512 * 1024) { archive.Incomplete = true; continue; }
+                if (stream.Length > 3 * 1024 * 1024) { archive.Incomplete = true; continue; }
                 using var reader = new StreamReader(stream);
                 while (reader.ReadLine() is { } row)
                 {
                     string[] parts = row.Split(',');
-                    if (parts.Length != 5 || !long.TryParse(parts[0], CultureInfo.InvariantCulture, out long time) ||
+                    if (parts.Length > 17 || !long.TryParse(parts[0], CultureInfo.InvariantCulture, out long time) ||
                         time / 86400 != day || time < now - Week || time > now) continue;
-                    for (int i = 0; i < 4; ++i)
+                    for(int i=0;i<devices.Length;i++)
                     {
-                        if (!int.TryParse(parts[i+1], CultureInfo.InvariantCulture, out int code) ||
-                            !PeripheralSample.Valid(code) || code == 0) { gap[i] = true; continue; }
-                        archive.Lines[i].Add(new(time, PeripheralSample.Percent(code), gap[i], (code & 128) != 0));
-                        gap[i] = false;
+                        int code=0;
+                        for(int j=1;j<parts.Length;j++)
+                        {
+                            var field=parts[j];
+                            if(field.Length>17 && field[16]==':' && keys.TryGetValue(field[..16],out int slot) && slot==i)
+                            {
+                                int.TryParse(field.AsSpan(17),CultureInfo.InvariantCulture,out code);
+                                break;
+                            }
+                        }
+                        if (!PeripheralSample.Valid(code) || code==0) { gap[i]=true; continue; }
+                        archive.Lines[i].Add(new(time,PeripheralSample.Percent(code),gap[i],(code&128)!=0));
+                        gap[i]=false;
                     }
                 }
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { archive.Incomplete = true; }
         }
-        try { archive.ReadLegacy(legacy, now); }
-        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException)
-        { archive.Incomplete = true; }
         try {
             var file=Path.Combine(profile,"PeripheralHistory","reset.txt");
             if(File.Exists(file) && new FileInfo(file).Length<=32 && long.TryParse(File.ReadAllText(file),out var cutoff))

@@ -134,7 +134,7 @@ public partial class App : Application
     internal static int DeviceFromArgs(string[] args)
     {
         int at = Array.IndexOf(args, "--device");
-        return at >= 0 && at + 1 < args.Length && int.TryParse(args[at + 1], out int slot) && slot is >= 0 and < 4 ? slot : -1;
+        return at >= 0 && at + 1 < args.Length && int.TryParse(args[at + 1], out int slot) && slot is >= 0 and < 16 ? slot : -1;
     }
 
     internal static int? PageFromArgs(string[] args)

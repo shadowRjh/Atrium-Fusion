@@ -344,7 +344,7 @@ private:
     bool musicShown_ = false;
     std::wstring musicTip_;
     SystemStatus status_;
-    unsigned deviceStamp_ = 0;
+    unsigned deviceStamp_ = 0, deviceShape_ = 0;
     bool belowTray_ = false;   // yielded to the system taskbar the user is using
     bool trayHeldUp_ = false;  // the system taskbar is up without the user (logged once)
     HWND previousForeground_ = nullptr;

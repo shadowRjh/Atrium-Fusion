@@ -596,12 +596,13 @@ void ControlCenter::PaintSound(Canvas& c, const Theme& original, D2D1_RECT_F car
         hits_.push_back({r, id});
     };
     auto visible=d.Visible();
+    if(visible.size()>4)visible.resize(4);
     const bool grid=d.layout==2;
     const float tile=grid?(w-2*kPad-8)/2:w-2*kPad;
     for(int j=0;j<int(visible.size());++j){
         int i=visible[j];
         float x=kPad+(grid?float(j%2)*(tile+8):0),top=y+(grid?float(j/2)*54:float(j)*46);
-        unsigned code=fusion_level(i);
+        unsigned code=d.inventory.rows[i].code;
         const auto bounds=D2D1::RectF(x,top,x+tile,top+(grid?48:42));
         auto name=L"peripheral:"+std::to_wstring(i);
         if(onPeripheral)hits_.push_back({bounds,name});
@@ -614,18 +615,25 @@ void ControlCenter::PaintSound(Canvas& c, const Theme& original, D2D1_RECT_F car
         auto ink=!code?t.subtext:p<=d.Threshold(i)?D2D1::ColorF(t.light?0xc74b21:0xff996b):t.accent;
         const float cy=top+(grid?24.f:d.layout==1?18.f:21.f);
         if(d.layout!=1)DeviceDial(c,x+24,cy,15.f,p,ink,Alpha(t.text,.14f));
-        c.Glyph(kPeripheralIcons[i], D2D1::RectF(x+8,cy-15,x+40,cy+15), d.layout==1?17.f:13.f,ink);
+        c.Glyph(d.inventory.Icon(i), D2D1::RectF(x+8,cy-15,x+40,cy+15), d.layout==1?17.f:13.f,ink);
         const float font=d.large?14.f:12.5f;
         if(grid){
-            c.Text(d.Name(i),D2D1::RectF(x+48,top+5,x+tile-9,top+23),font,code?t.text:t.subtext,DWRITE_FONT_WEIGHT_SEMI_BOLD);
-            const auto label=code ? std::to_wstring(int(p))+((code&128)?L"%  充电中":L"%") : std::wstring(L"暂无读数");
+            c.Text(d.CompactName(i),D2D1::RectF(x+48,top+5,x+tile-9,top+23),font,code?t.text:t.subtext,DWRITE_FONT_WEIGHT_SEMI_BOLD);
+            auto label=code ? std::to_wstring(int(p))+((code&128)?L"%  充电中":L"%") : std::wstring(L"暂无读数");
+            // A Bluetooth controller may expose only a tier, never a percentage.
+            const auto& device=d.inventory.rows[i];
+            if(!code && device.kind==3 && std::wstring_view(device.provider)==L"XInput · 档位估算"){
+                constexpr std::wstring_view prefix=L"蓝牙 · ";
+                std::wstring_view link=device.transport;
+                if(link.starts_with(prefix))label=link.substr(prefix.size());
+            }
             c.Text(label,D2D1::RectF(x+48,top+23,x+tile-5,top+43),font-.5f,ink,DWRITE_FONT_WEIGHT_SEMI_BOLD);
         }else{
             std::wstring caption=d.Name(i);
-            if(i==0 && fusion_dpi() && !d.quickDpi){
-                c.Text(std::to_wstring(fusion_dpi())+L" DPI",D2D1::RectF(x+48,top+18,x+tile-95,top+34),10.5f,t.subtext);
+            if(d.inventory.rows[i].dpi && !d.quickDpi){
+                c.Text(std::to_wstring(d.inventory.rows[i].dpi)+L" DPI",D2D1::RectF(x+48,top+18,x+tile-95,top+34),10.5f,t.subtext);
             }
-            c.Text(caption,D2D1::RectF(x+48,top+1,x+tile-72,(i==0 && fusion_dpi() && !d.quickDpi)?top+19:2*cy-top-1),font,t.text,DWRITE_FONT_WEIGHT_SEMI_BOLD);
+            c.Text(caption,D2D1::RectF(x+48,top+1,x+tile-72,(d.inventory.rows[i].dpi && !d.quickDpi)?top+19:2*cy-top-1),font,t.text,DWRITE_FONT_WEIGHT_SEMI_BOLD);
             c.Text(code?std::to_wstring(int(p))+((code&128)?L"% ⚡":L"%"):L"—",D2D1::RectF(x+tile-72,cy-12,x+tile-14,cy+12),font,ink,DWRITE_FONT_WEIGHT_SEMI_BOLD,2);
         }
         if(code && d.layout==1){
@@ -636,12 +644,12 @@ void ControlCenter::PaintSound(Canvas& c, const Theme& original, D2D1_RECT_F car
             }
         }
     }
-    if(visible.empty())c.Text(L"所有设备已隐藏，可在外设设置中恢复",D2D1::RectF(kPad,y,w-kPad,y+46),13,t.subtext,DWRITE_FONT_WEIGHT_NORMAL,1);
+    if(visible.empty())c.Text(d.inventory.count?L"设备已隐藏，可在外设设置中恢复":(fusion_status()&1)?L"正在识别外设…":L"尚未检测到可显示的外设",D2D1::RectF(kPad,y,w-kPad,y+46),13,t.subtext,DWRITE_FONT_WEIGHT_NORMAL,1);
     const int count=std::max(1,int(visible.size()));
     y+=grid?4.f+54.f*float((count+1)/2):4.f+46.f*float(count);
     if(d.batteryOnly)return;
-    if(d.quickDpi && d.show[0]){
-        const unsigned current=fusion_dpi();
+    if(d.QuickMouse()>=0){
+        const unsigned current=d.inventory.rows[d.QuickMouse()].dpi;
         const std::wstring caption=dpiBusy_?L"正在校验鼠标…":
             dpiError_==1?L"未读到鼠标，请唤醒后同步":
             dpiError_==2?L"DPI 已变化，请重新同步":
@@ -662,7 +670,7 @@ void ControlCenter::PaintSound(Canvas& c, const Theme& original, D2D1_RECT_F car
         }
         y+=52;
     }
-    if(d.switches || fusion_level(2)){
+    if(d.switches || HasHeadset()){
         const wchar_t* labels[]={L"扬声器",L"耳机",L"麦克风"};
         const wchar_t* icons[]={L"\uE767",L"\uE7F6",L"\uE720"};
         for(int n=0;n<3;++n){

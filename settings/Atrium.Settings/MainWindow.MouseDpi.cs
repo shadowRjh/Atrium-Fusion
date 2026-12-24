@@ -10,11 +10,11 @@ public sealed partial class MainWindow
     private bool _dpiPending;
     private string _dpiStatus="";
     private StackPanel? _dpiBox;
-    private int ActualDpi => _battery?.MouseDpi??0;
+    private int ActualDpi => CanSetDpi(DpiIndex)?Live[DpiIndex].Dpi:0;
     private int[] DpiValues()
     {
         int n=Opt("dpiCount",0);
-        if(n is <1 or >6) return StockDpi;
+        if(n is <1 or >6) return CanSetDpi(DpiIndex) && Live[DpiIndex].Stages.Length>0 ? Live[DpiIndex].Stages : StockDpi;
         var values=Enumerable.Range(0,n).Select(i=>Opt("dpi"+i,0)).ToArray();
         return values.Any(v=>v is <100 or >25600 || v%50!=0)||values.Distinct().Count()!=n?StockDpi:values;
     }
@@ -26,7 +26,7 @@ public sealed partial class MainWindow
     }
     private void ShowDpi()
     {
-        if(_dpiBox==null || _chosen!=0)return;
+        if(_dpiBox==null || !CanSetDpi(_chosen))return;
         _dpiBox.Children.Clear();
         int current=ActualDpi;
         string state=current==0?"等待鼠标读数":$"当前 {current} DPI";
@@ -72,6 +72,7 @@ public sealed partial class MainWindow
     }
     private async Task EditDpi(bool presets)
     {
+        var identity=DeviceId(DpiIndex);
         int initial=ActualDpi;
         var field=new TextBox{Text=presets?string.Join("  ",DpiValues()):initial.ToString(),MaxLength=60,MinWidth=320};
         var hint=DeviceNote(presets?"输入 1–6 个不同数值，按显示顺序用空格或逗号隔开。修改后点窗口右上角「保存」。":"本次直接切换鼠标灵敏度，不会修改快捷档位或写入板载配置。");
@@ -80,8 +81,8 @@ public sealed partial class MainWindow
         if(presets){
             stack.Children.Add(DeviceActions(
                 DeviceButton("恢复默认四档",()=>field.Text=string.Join("  ",StockDpi)),
-                DeviceButton("使用本机五档",()=>field.Text="800  1200  1600  2400  3200")));
-            stack.Children.Add(DeviceNote("本机五档来自本次 G502 X 板载配置实测。其他数值需鼠标当前模式允许临时调整。"));
+                DeviceButton("使用示例五档",()=>field.Text="800  1200  1600  2400  3200")));
+            stack.Children.Add(DeviceNote("只有鼠标实际支持的档位才能生效。"));
         }
         var dialog=new ContentDialog{Title=presets?"自定义 DPI 档位":"设置当前 DPI",Content=stack,
             PrimaryButtonText=presets?"确定":"切换",CloseButtonText="取消",DefaultButton=ContentDialogButton.Primary};
@@ -92,7 +93,7 @@ public sealed partial class MainWindow
             issue.Text=presets?"请输入 1–6 个不重复的 50 倍数，范围 100–25600。":"请输入一个 100–25600 之间的 50 倍数。";
             issue.Foreground=BatteryInk(5);
         };
-        if(await AskAsync(dialog)!=ContentDialogResult.Primary || chosen.Length==0 || _updatesClosed)return;
+        if(await AskAsync(dialog)!=ContentDialogResult.Primary || chosen.Length==0 || identity!=DeviceId(DpiIndex) || _updatesClosed)return;
         if(presets){
             var changes=new List<(string,JsonNode?)>{("dpiCount",chosen.Length)};
             for(int i=0;i<6;i++)changes.Add(("dpi"+i,i<chosen.Length?chosen[i]:0));
@@ -106,6 +107,8 @@ public sealed partial class MainWindow
     private async Task RequestDpi(int target)
     {
         if(_dpiPending || !_client.Connected || _updatesClosed)return;
+        var identity=DeviceId(DpiIndex);
+        if(!CanSetDpi(DpiIndex))return;
         int expected=ActualDpi;
         if(target>0 && expected==0)return;
         if(target==expected)target=0;
@@ -113,12 +116,13 @@ public sealed partial class MainWindow
         _dpiStatus=target==0?"正在同步当前 DPI…":"正在核对鼠标与支持的档位…";
         ShowDpi();
         try{
-            var reply=await _client.MouseDpiAsync(target,expected);
+            var reply=await _client.MouseDpiAsync(identity,target,expected);
+            if(identity!=DeviceId(DpiIndex))return;
             if(_updatesClosed)return;
             int status=reply?["status"]?.GetValue<int>()??1;
             int value=reply?["dpi"]?.GetValue<int>()??0;
             if(value is >=50 and <=25600 && _battery!=null)
-                _battery=_battery with {MouseDpi=value};
+                _battery.Devices[DpiIndex]=Live[DpiIndex] with {Dpi=value};
             _dpiStatus=status switch {
                 0 when value>0 && target==0=>$"已同步，鼠标当前为 {value} DPI。",
                 0 when value>0 && value==target=>$"鼠标已确认 {value} DPI。",
@@ -126,7 +130,7 @@ public sealed partial class MainWindow
                 3=>"鼠标不支持这个数值，请选择其他档位。",
                 4=>"未确认切换，可能受板载模式或驱动限制。请点「同步」核对。",
                 5=>"外设正在读取或处于全屏暂停，请稍后重试。",
-                _=>"未能确认鼠标响应，请唤醒 G502 X 后重新同步。"
+                _=>"未能确认鼠标响应，请唤醒鼠标 后重新同步。"
             };
             if(status==0 && Code(0)==0)_=PollPeripherals(true);
             if(_section==0 && _page==PeripheralPage)DrawPeripherals();

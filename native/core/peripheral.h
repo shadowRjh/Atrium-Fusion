@@ -12,10 +12,21 @@ struct DevicePrefs {
     bool Gaming(bool foregroundGame) const {
         return gameMode == 2 || (gameMode == 1 && foregroundGame);
     }
-    std::array<std::wstring,4> names{}, groups{};
-    std::array<int,4> thresholds{}, group{}, order{0,1,2,3};
-    std::array<long long,4> muted{};
-    std::array<bool,4> show{true,true,true,true};
+    Inventory inventory;
+    std::array<std::wstring,kMaxDevices> names{};
+    std::array<std::wstring,4> groups{};
+    std::array<int,kMaxDevices> thresholds{}, group{};
+    std::array<long long,kMaxDevices> muted{};
+    std::array<bool,kMaxDevices> show{};
+    std::vector<int> order;
+    DevicePrefs(){
+        show.fill(true);
+        for(int i=0;i<inventory.count;++i)order.push_back(i);
+    }
+    int QuickMouse() const {
+        const int i=inventory.DpiIndex();
+        return quickDpi && i>=0 && show[i] ? i : -1;
+    }
     std::array<std::wstring,6> audio{};
     std::array<int,3> keys{};
     int theme=0, mode=0, layout=2, groupCount=1, trayStyle=0, rule=1, pin=-1;
@@ -26,7 +37,16 @@ struct DevicePrefs {
     bool rumble=false, sound=false, useFile=false, retain=true, urgent=false;
     bool apps=false, switches=false, batteryOnly=false, headsetScope=false;
     std::wstring wave, custom;
-    std::wstring Name(int i) const {return names[i].empty()?kPeripheralNames[i]:names[i];}
+    std::wstring Name(int i) const {return names[i].empty()?inventory.rows[i].name:names[i];}
+    std::wstring CompactName(int i) const {
+        auto name=Name(i);
+        if(names[i].empty()){
+            if(name==L"黑鲨 黑魔导 BH02")return L"黑鲨黑魔导";
+            for(auto prefix:{L"WEIKAV ",L"Misiom ",L"Logitech "})if(name.starts_with(prefix))name.erase(0,wcslen(prefix));
+            if(name.ends_with(L" LIGHTSPEED"))name.resize(name.size()-11);
+        }
+        return name;
+    }
     int Threshold(int i) const {return thresholds[i]?thresholds[i]:warn;}
     std::vector<int> Visible() const;
     std::vector<int> dpi{400,800,1600,3200};
@@ -36,7 +56,8 @@ inline constexpr UINT kDeviceTrayMessage=WM_APP+0x375;
 inline constexpr int kPeripheralHotkey=1241;
 const DevicePrefs& Devices();
 int DockDeviceThreshold(unsigned index);
-DevicePrefs DecodeDevices(const std::wstring& raw, int threshold);
+DevicePrefs DecodeDevices(const std::wstring& raw, int threshold, Inventory inventory = {});
+bool SyncInventory(HWND host);
 void ConfigureDevices(HWND host,const std::wstring& raw,int threshold,bool gaming=false);
 using DeviceNotice = std::function<void(int,const std::wstring&,const std::wstring&)>;
 void DeviceTick(HWND host,bool paused,const DeviceNotice& notify,const std::function<void(int)>& audio);
